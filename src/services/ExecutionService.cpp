@@ -87,7 +87,6 @@ bool ExecutionService::start(const Experiment &e, const RunConfiguration &c,
         result_.configuration.mpiProcesses.reset();
     result_.snapshot = captureSystem();
     result_.createdAt = QDateTime::currentDateTimeUtc();
-    result_.compilerName = toolchain.compilerPath;
     result_.compilerVersion = toolchain.compilerVersion;
     result_.compilerFlags = backend->compilerFlags();
     const auto runRoot = QDir(runDirectory_).filePath(result_.id);
@@ -128,7 +127,8 @@ bool ExecutionService::start(const Experiment &e, const RunConfiguration &c,
     if (sources.isEmpty())
         return fail(QStringLiteral("Нет файлов C++ для компиляции."));
     result_.sourceHash = QString::fromLatin1(hash.result().toHex());
-    const auto command = backend->compileCommand(toolchain.compilerPath, sources, workingDirectory_);
+    const auto command = backend->compileCommand(toolchain, sources, workingDirectory_);
+    result_.compilerName = command.program;
     QStringList invocation{command.program};
     invocation.append(command.arguments);
     result_.buildOutput =
@@ -140,6 +140,7 @@ bool ExecutionService::start(const Experiment &e, const RunConfiguration &c,
     qCInfo(executionLog) << "Starting run" << result_.id << "with" << c.repetitions << "repetitions";
     repetition_ = 0;
     activeBackend_ = backend;
+    activeToolchain_ = toolchain;
     setState(ExecutionState::Compiling);
     emit output(QStringLiteral("Начало компиляции\n"), 2);
     launch(command, 30000);
@@ -152,9 +153,11 @@ void ExecutionService::launch(const ProcessCommand &c, int timeoutMs) {
     for (const auto &a : c.arguments)
         quoted.append('"' + QString(a).replace('"', "\\\"") + '"');
     const bool compiling = state_ == ExecutionState::Compiling;
-    const auto origin = compiling ? QStringLiteral("Компилятор") : QStringLiteral("Запуск программы");
+    const auto origin = compiling                               ? QStringLiteral("Компилятор")
+                        : result_.technology == Technology::MPI ? QStringLiteral("Средство запуска MPI")
+                                                                : QStringLiteral("Запуск программы");
     emit output(origin + QStringLiteral(": \"%1\" %2\n").arg(c.program, quoted.join(' ')), compiling ? 2 : 0);
-    auto environment = toolchainEnvironment(result_.compilerName);
+    auto environment = toolchainEnvironment(activeToolchain_.compilerPath);
     for (auto it = c.environmentOverrides.cbegin(); it != c.environmentOverrides.cend(); ++it)
         environment.insert(it.key(), it.value());
     runner_.start(c.program, c.arguments, c.workingDirectory, timeoutMs, environment);
@@ -166,7 +169,7 @@ void ExecutionService::runNext() {
     ++repetition_;
     emit output(QStringLiteral("\nПовтор %1 / %2\n").arg(repetition_).arg(result_.configuration.repetitions),
                 0);
-    launch(activeBackend_->runCommand(workingDirectory_, result_.configuration),
+    launch(activeBackend_->runCommand(workingDirectory_, result_.configuration, activeToolchain_),
            result_.configuration.timeoutMs);
 }
 void ExecutionService::processFinished(const ProcessOutcome &o) {
@@ -177,9 +180,14 @@ void ExecutionService::processFinished(const ProcessOutcome &o) {
     QString diagnostic;
     if (!o.started && !o.cancelled && !o.timedOut)
         diagnostic = compiling ? QStringLiteral("Не удалось запустить компилятор.")
-                               : QStringLiteral("Не удалось запустить программу.");
+                     : result_.technology == Technology::MPI
+                         ? QStringLiteral("Не удалось запустить MPI Runtime.")
+                         : QStringLiteral("Не удалось запустить программу.");
     else if (!compiling && o.started && !o.cancelled && !o.timedOut && o.exitCode != 0)
-        diagnostic = QStringLiteral("Программа завершилась с кодом %1.").arg(o.exitCode);
+        diagnostic = (result_.technology == Technology::MPI
+                          ? QStringLiteral("Средство запуска MPI завершилось с кодом %1.")
+                          : QStringLiteral("Программа завершилась с кодом %1."))
+                         .arg(o.exitCode);
     if (!o.error.isEmpty())
         diagnostic += '\n' + o.error;
     if (!diagnostic.isEmpty()) {

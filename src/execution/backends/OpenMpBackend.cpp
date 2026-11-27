@@ -9,9 +9,9 @@ QStringList OpenMpBackend::compilerFlags() const {
     flags.append("-fopenmp");
     return flags;
 }
-ProcessCommand OpenMpBackend::runCommand(const QString &directory,
-                                         const RunConfiguration &configuration) const {
-    auto command = SequentialBackend::runCommand(directory, configuration);
+ProcessCommand OpenMpBackend::runCommand(const QString &directory, const RunConfiguration &configuration,
+                                         const ToolchainConfiguration &toolchain) const {
+    auto command = SequentialBackend::runCommand(directory, configuration, toolchain);
     const auto threads = QString::number(configuration.openMpThreads.value());
     command.environmentOverrides = {
         {"OMP_NUM_THREADS", threads}, {"OMP_THREAD_LIMIT", threads}, {"OMP_DYNAMIC", "FALSE"}};

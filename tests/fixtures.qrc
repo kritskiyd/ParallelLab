@@ -2,5 +2,6 @@
     <qresource prefix="/test-fixtures">
         <file alias="process_tree.cpp">fixtures/process_tree.cpp</file>
         <file alias="openmp_matrix.cpp">fixtures/openmp_matrix.cpp</file>
+        <file alias="mpi_matrix.cpp">fixtures/mpi_matrix.cpp</file>
     </qresource>
 </RCC>

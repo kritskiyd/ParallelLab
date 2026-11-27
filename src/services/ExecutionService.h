@@ -35,6 +35,7 @@ class ExecutionService : public QObject {
     QString runDirectory_;
     std::map<Technology, std::unique_ptr<IExecutionBackend>> backends_;
     const IExecutionBackend *activeBackend_ = nullptr;
+    ToolchainConfiguration activeToolchain_;
     ProcessRunner runner_;
     QTimer nextRun_;
     QStringDecoder stdoutDecoder_{QStringDecoder::Utf8};

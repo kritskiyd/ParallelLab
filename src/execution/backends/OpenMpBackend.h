@@ -7,6 +7,7 @@ class OpenMpBackend : public SequentialBackend {
     Technology technology() const override { return Technology::OpenMP; }
     bool toolchainAvailable(const ToolchainConfiguration &toolchain) const override;
     QStringList compilerFlags() const override;
-    ProcessCommand runCommand(const QString &directory, const RunConfiguration &configuration) const override;
+    ProcessCommand runCommand(const QString &directory, const RunConfiguration &configuration,
+                              const ToolchainConfiguration &toolchain) const override;
 };
 } // namespace pl

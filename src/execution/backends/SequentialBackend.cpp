@@ -11,15 +11,15 @@ QString SequentialBackend::executableName() {
 QStringList SequentialBackend::compilerFlags() const {
     return {"-std=c++20", "-O2", "-Wall", "-Wextra"};
 }
-ProcessCommand SequentialBackend::compileCommand(const QString &compiler, const QStringList &sources,
-                                                 const QString &directory) const {
+ProcessCommand SequentialBackend::compileCommand(const ToolchainConfiguration &toolchain,
+                                                 const QStringList &sources, const QString &directory) const {
     QStringList args = compilerFlags();
     args.append(sources);
     args << "-o" << executableName();
-    return {compiler, args, directory};
+    return {toolchain.compilerPath, args, directory};
 }
-ProcessCommand SequentialBackend::runCommand(const QString &directory,
-                                             const RunConfiguration &configuration) const {
+ProcessCommand SequentialBackend::runCommand(const QString &directory, const RunConfiguration &configuration,
+                                             const ToolchainConfiguration &) const {
     QStringList args{QString::number(configuration.size)};
     args.append(configuration.arguments);
     return {QDir(directory).filePath(executableName()), args, directory};

@@ -60,6 +60,10 @@ struct ToolchainConfiguration {
     bool available = false;
     QString diagnostic;
     Capability openMp, mpi;
+    QString mpiCompilerWrapper, mpiIncludeDirectory, mpiLibraryFile;
+    bool hasMpiBuildTools() const {
+        return !mpiCompilerWrapper.isEmpty() || (!mpiIncludeDirectory.isEmpty() && !mpiLibraryFile.isEmpty());
+    }
 };
 struct RunSample {
     int repetitionIndex = 0;

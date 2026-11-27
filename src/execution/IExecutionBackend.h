@@ -17,10 +17,10 @@ class IExecutionBackend {
         return toolchain.available;
     }
     virtual QStringList compilerFlags() const = 0;
-    virtual ProcessCommand compileCommand(const QString &compiler, const QStringList &sources,
+    virtual ProcessCommand compileCommand(const ToolchainConfiguration &toolchain, const QStringList &sources,
                                           const QString &directory) const = 0;
-    virtual ProcessCommand runCommand(const QString &directory,
-                                      const RunConfiguration &configuration) const = 0;
+    virtual ProcessCommand runCommand(const QString &directory, const RunConfiguration &configuration,
+                                      const ToolchainConfiguration &toolchain) const = 0;
 };
 class ICudaTranslator {
   public:

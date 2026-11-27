@@ -1,4 +1,5 @@
 #include "Application.h"
+#include "execution/backends/MpiBackend.h"
 #include "execution/backends/OpenMpBackend.h"
 #include "execution/backends/SequentialBackend.h"
 #include "services/EnvironmentService.h"
@@ -42,6 +43,7 @@ bool Application::initialize(const QString &dataDirectory, const QString &compil
     execution_ = std::make_unique<ExecutionService>(*runRepository_, QDir(root).filePath("runs"),
                                                     std::make_unique<SequentialBackend>());
     execution_->addBackend(std::make_unique<OpenMpBackend>());
+    execution_->addBackend(std::make_unique<MpiBackend>());
     history_ = std::make_unique<RunHistoryService>(*runRepository_);
     system_ = std::make_unique<SystemInfoService>();
     QApplication::setStyle("Fusion");

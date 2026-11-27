@@ -1,3 +1,4 @@
+#include "execution/backends/MpiBackend.h"
 #include "execution/backends/OpenMpBackend.h"
 #include "execution/backends/SequentialBackend.h"
 #include "services/EnvironmentService.h"
@@ -443,7 +444,9 @@ class ParallelLabTests : public QObject {
     }
     void compilationCommand() {
         SequentialBackend backend;
-        const auto c = backend.compileCommand("compiler with spaces", {"src/main.cpp"}, "working directory");
+        ToolchainConfiguration toolchain;
+        toolchain.compilerPath = "compiler with spaces";
+        const auto c = backend.compileCommand(toolchain, {"src/main.cpp"}, "working directory");
         QCOMPARE(c.program, QString("compiler with spaces"));
         QVERIFY(c.arguments.contains("-std=c++20"));
         QVERIFY(c.arguments.contains("src/main.cpp"));
@@ -674,7 +677,8 @@ int main() {
             QSKIP("GCC unavailable");
         class MissingProgramBackend : public SequentialBackend {
           public:
-            ProcessCommand runCommand(const QString &directory, const RunConfiguration &) const override {
+            ProcessCommand runCommand(const QString &directory, const RunConfiguration &,
+                                      const ToolchainConfiguration &) const override {
                 return {QDir(directory).filePath("missing-program"), {}, directory};
             }
         };
@@ -1463,6 +1467,86 @@ int main() {
         QCOMPARE(records.first().status, result.status);
         QCOMPARE(records.first().configuration.openMpThreads.value_or(0), 2);
         QVERIFY(!records.first().representativeTimeMs);
+    }
+    void mpiExecutesSelectedImplementation_data() {
+        QTest::addColumn<bool>("missingLauncher");
+        QTest::newRow("two-ranks") << false;
+        QTest::newRow("launcher-disappeared") << true;
+    }
+    void mpiExecutesSelectedImplementation() {
+        QFETCH(bool, missingLauncher);
+        if (!compiler_.available || !compiler_.mpi.available || !compiler_.hasMpiBuildTools())
+            QSKIP("MPI runtime or build tools unavailable");
+        const QDir root(fixture_->temp.path());
+        QFile example(":/test-fixtures/mpi_matrix.cpp");
+        QVERIFY(example.open(QIODevice::ReadOnly));
+        QVERIFY(writeBytes(root.filePath("mpi.cpp"), example.readAll()));
+        QVERIFY(writeBytes(root.filePath("main.cpp"), "#error wrong source in MPI build\n"));
+        auto manifest = candidateManifest();
+        manifest["formatVersion"] = 2;
+        auto implementations = manifest["implementations"].toArray();
+        const auto mpiId = newId();
+        implementations.append(
+            QJsonObject{{"id", mpiId}, {"technology", 2}, {"sourceFiles", QJsonArray{"mpi.cpp"}}});
+        manifest["implementations"] = implementations;
+        const auto path = root.filePath("experiment.json");
+        QVERIFY(writeBytes(path, QJsonDocument(manifest).toJson()));
+        QVERIFY2(fixture_->service->open(path, &fixture_->error), qPrintable(fixture_->error));
+
+        ExperimentWindow ui(*fixture_);
+        ui.execution.addBackend(std::make_unique<MpiBackend>());
+        ui.settings.setValue("trustedCodeAccepted", true);
+        ui.environment.check(compiler_.compilerPath);
+        QTRY_VERIFY_WITH_TIMEOUT(!ui.environment.checking(), 60000);
+        const auto toolchain = ui.environment.toolchain();
+        QVERIFY(ui.execution.canExecute(Technology::MPI, toolchain));
+        ui.window.show();
+        ui.window.setPage(2);
+        auto *selector = ui.window.findChild<QComboBox *>("implementationSelector");
+        QTest::keyClick(selector, Qt::Key_Down);
+        QTest::keyClick(selector, Qt::Key_Down);
+        QCOMPARE(selector->currentIndex(), int(Technology::MPI));
+        ui.window.findChild<QLineEdit *>("mpiProcesses")->setText("2");
+        auto *run = ui.window.findChild<QPushButton *>("runButton");
+        auto *tabs = ui.window.findChild<QTabWidget *>("consoleTabs");
+        QVERIFY(run->isEnabled());
+        QSignalSpy done(&ui.execution, &ExecutionService::finished);
+        if (missingLauncher) {
+            auto invalid = toolchain;
+            invalid.mpi.path = root.filePath("missing-mpiexec");
+            auto *workspace = ui.window.findChild<WorkspaceWidget *>();
+            QVERIFY(ui.execution.start(*fixture_->service->current(), workspace->configuration(), invalid,
+                                       &fixture_->error, mpiId));
+        } else {
+            QTest::mouseClick(run, Qt::LeftButton);
+        }
+        QTRY_COMPARE_WITH_TIMEOUT(done.size(), 1, 60000);
+        const auto result = qvariant_cast<RunResult>(done.first().first());
+        QCOMPARE(result.technology, Technology::MPI);
+        QCOMPARE(result.implementationId, mpiId);
+        QCOMPARE(result.configuration.mpiProcesses.value_or(0), 2);
+        QVERIFY(result.buildOutput.contains(QStringLiteral("Код завершения компиляции: 0\n")));
+        if (missingLauncher) {
+            QCOMPARE(result.status, ExecutionState::Failed);
+            QCOMPARE(result.exitCode, -1);
+            QVERIFY(result.standardError.contains(QStringLiteral("Не удалось запустить MPI Runtime.")));
+            QCOMPARE(tabs->currentIndex(), 1);
+        } else {
+            QVERIFY2(result.status == ExecutionState::Completed, qPrintable(result.standardError));
+            auto output = result.standardOutput;
+            output.replace("\r\n", "\n");
+            QVERIFY2(output.contains("ranks=2\n"), qPrintable(output));
+            QVERIFY(output.contains("verification=OK"));
+            QCOMPARE(result.exitCode, 0);
+            const auto console = qobject_cast<QPlainTextEdit *>(tabs->widget(0))->toPlainText();
+            QVERIFY(console.contains(QStringLiteral("Средство запуска MPI")));
+            QVERIFY(console.contains(toolchain.mpi.path));
+        }
+        const auto history = ui.history.list(result.experimentId);
+        QCOMPARE(history.size(), 1);
+        QCOMPARE(history.first().technology, Technology::MPI);
+        QCOMPARE(history.first().configuration.mpiProcesses.value_or(0), 2);
+        QVERIFY(!history.first().configuration.openMpThreads);
     }
     void sequentialBaseline() {
         QFETCH(bool, hasBaseline);

@@ -455,10 +455,12 @@ void MainWindow::refreshEnvironment() {
     availability_->setText(
         environment_.checking()
             ? QStringLiteral("Проверка окружения…")
-            : QStringLiteral("Sequential C++: %1    |    OpenMP: %2")
+            : QStringLiteral("Sequential C++: %1    |    OpenMP: %2    |    MPI: %3")
                   .arg(c.available ? QStringLiteral("доступен") : QStringLiteral("проверьте окружение"),
                        execution_.canExecute(Technology::OpenMP, c) ? QStringLiteral("доступен")
-                                                                    : QStringLiteral("проверьте окружение")));
+                                                                    : QStringLiteral("проверьте окружение"),
+                       execution_.canExecute(Technology::MPI, c) ? QStringLiteral("доступен")
+                                                                 : QStringLiteral("проверьте окружение")));
     const auto toolText = [](const QString &name, bool available, const QString &path, const QString &version,
                              const QString &diagnostic) {
         QStringList lines{
@@ -475,12 +477,23 @@ void MainWindow::refreshEnvironment() {
     } else if (c.diagnostic.isEmpty()) {
         diagnostics = QStringLiteral("Проверка окружения ещё не выполнялась.");
     } else {
+        QString mpiDiagnostics = c.mpi.diagnostic;
+        if (c.mpi.available) {
+#ifdef Q_OS_WIN
+            mpiDiagnostics += c.hasMpiBuildTools() ? QStringLiteral("\nMicrosoft MPI SDK x64 найден.")
+                                                   : QStringLiteral("\nНужен Microsoft MPI SDK x64.");
+#else
+            mpiDiagnostics += c.hasMpiBuildTools()
+                                  ? QStringLiteral("\nОбёртка компилятора: ") + c.mpiCompilerWrapper
+                                  : QStringLiteral("\nНужна обёртка компилятора Open MPI (mpic++).");
+#endif
+        }
         const QStringList tools{toolText(QStringLiteral("GCC / C++20"), c.available, c.compilerPath,
                                          c.compilerVersion, c.diagnostic),
                                 toolText(QStringLiteral("OpenMP"), c.openMp.available, c.openMp.path,
                                          c.openMp.version, c.openMp.diagnostic),
                                 toolText(QStringLiteral("MPI Runtime"), c.mpi.available, c.mpi.path,
-                                         c.mpi.version, c.mpi.diagnostic)};
+                                         c.mpi.version, mpiDiagnostics)};
         diagnostics = tools.join("\n\n");
     }
     diagnostics +=

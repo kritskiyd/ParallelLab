@@ -107,6 +107,23 @@ void CompilerDetector::checkMpi() {
     runner_.start(versionTool, args, QFileInfo(versionTool).absolutePath(), probeTimeoutMs);
 }
 void CompilerDetector::finish() {
+    if (configuration_.mpi.available) {
+#ifdef Q_OS_WIN
+        const auto include = qEnvironmentVariable("MSMPI_INC");
+        const auto library = qEnvironmentVariable("MSMPI_LIB64");
+        const auto header = QDir(include).filePath("mpi.h");
+        const auto importLibrary = QDir(library).filePath("msmpi.lib");
+        if (!include.isEmpty() && QFileInfo(header).isFile() && QFileInfo(header).isReadable())
+            configuration_.mpiIncludeDirectory = QDir(include).absolutePath();
+        if (!library.isEmpty() && QFileInfo(importLibrary).isFile() && QFileInfo(importLibrary).isReadable())
+            configuration_.mpiLibraryFile = QFileInfo(importLibrary).absoluteFilePath();
+#else
+        const QStringList directories{QFileInfo(configuration_.mpi.path).absolutePath()};
+        configuration_.mpiCompilerWrapper = QStandardPaths::findExecutable("mpic++.openmpi", directories);
+        if (configuration_.mpiCompilerWrapper.isEmpty())
+            configuration_.mpiCompilerWrapper = QStandardPaths::findExecutable("mpic++", directories);
+#endif
+    }
     phase_ = Phase::Idle;
     temporary_.reset();
     emit finished(configuration_);
