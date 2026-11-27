@@ -82,6 +82,7 @@ struct RunResult {
     QStringList compilerFlags;
     SystemSnapshot snapshot;
     ExecutionState status = ExecutionState::Idle;
+    bool savedInHistory = false;
     std::optional<double> representativeTimeMs;
     int exitCode = -1;
     QString standardOutput, standardError, buildOutput;

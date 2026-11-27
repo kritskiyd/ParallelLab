@@ -990,6 +990,55 @@ int main() {
         QVERIFY(!QFileInfo::exists(fixture_->temp.filePath("runs")));
         QCOMPARE(ui.history.count(), 0);
     }
+    void failedResultWritePreservesPreviousRun() {
+        if (!compiler_.available)
+            QSKIP("GCC unavailable");
+        QVERIFY(fixture_->create());
+        const QString originalCode = "int main() { return 0; }\n";
+        QVERIFY(fixture_->code(originalCode));
+        const auto previous = execute();
+        QVERIFY(previous);
+        QCOMPARE(previous->status, ExecutionState::Completed);
+        QVERIFY(previous->savedInHistory);
+
+        QSqlQuery database(fixture_->db.database());
+        QVERIFY(database.exec("CREATE TRIGGER refuse_sample_save BEFORE INSERT ON run_samples "
+                              "BEGIN SELECT RAISE(ABORT, 'test sample write refused'); END"));
+        QVERIFY(fixture_->code("// new revision\nint main() { return 0; }\n"));
+        ExecutionService execution(fixture_->runs, fixture_->temp.filePath("runs"),
+                                   std::make_unique<SequentialBackend>());
+        QSignalSpy finished(&execution, &ExecutionService::finished);
+        QSignalSpy storageError(&execution, &ExecutionService::storageError);
+        QVERIFY(execution.start(*fixture_->service->current(), {}, compiler_, &fixture_->error));
+        QTRY_COMPARE_WITH_TIMEOUT(finished.size(), 1, 60000);
+        QCOMPARE(storageError.size(), 1);
+        QVERIFY(storageError.first().first().toString().contains("test sample write refused"));
+        const auto failedWrite = qvariant_cast<RunResult>(finished.first().first());
+        QCOMPARE(failedWrite.status, ExecutionState::Completed);
+        QVERIFY(!failedWrite.savedInHistory);
+        QVERIFY(failedWrite.sourceHash != previous->sourceHash);
+        ExperimentWindow ui(*fixture_);
+        auto *workspace = ui.window.findChild<WorkspaceWidget *>();
+        auto *tabs = workspace->findChild<QTabWidget *>("consoleTabs");
+        auto *summary = qobject_cast<QPlainTextEdit *>(tabs->widget(3));
+        workspace->showResult(failedWrite);
+        QVERIFY(summary->toPlainText().contains(QStringLiteral("Результат не записан в историю.")));
+        workspace->showResult(*previous);
+        QVERIFY(summary->toPlainText().contains(QStringLiteral("Запись добавлена в историю.")));
+
+        const auto stored = fixture_->runs.list(previous->experimentId);
+        QCOMPARE(stored.size(), 1);
+        QCOMPARE(stored.first().id, previous->id);
+        QCOMPARE(stored.first().sourceHash, previous->sourceHash);
+        QCOMPARE(stored.first().snapshot.toJson(), previous->snapshot.toJson());
+        QCOMPARE(stored.first().samples.size(), 1);
+        QVERIFY(database.exec("SELECT COUNT(*) FROM system_snapshots"));
+        QVERIFY(database.next());
+        QCOMPARE(database.value(0).toInt(), 1);
+        QFile original(QDir(stored.first().sourceDirectory).filePath("src/sequential/main.cpp"));
+        QVERIFY(original.open(QIODevice::ReadOnly));
+        QCOMPARE(QString::fromUtf8(original.readAll()), originalCode);
+    }
     void persistentResultsAfterDatabaseReopen_data() {
         QTest::addColumn<bool>("legacySchema");
         QTest::newRow("current-schema") << false;

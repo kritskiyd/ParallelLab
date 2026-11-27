@@ -260,6 +260,7 @@ void ExecutionService::finish(ExecutionState state) {
     }
     QString error;
     const bool saved = repository_.save(result_, &error);
+    result_.savedInHistory = saved;
     qCInfo(executionLog) << "Finished run" << result_.id << "state" << static_cast<int>(state) << "exit code"
                          << result_.exitCode << "persisted" << saved;
     setState(state);

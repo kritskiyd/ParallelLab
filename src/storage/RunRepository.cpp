@@ -99,6 +99,7 @@ QVector<RunResult> RunRepository::list(const QString &experimentId, QString *err
     QVector<RunResult> result;
     while (q.next()) {
         RunResult r;
+        r.savedInHistory = true;
         r.id = q.value(0).toString();
         r.experimentId = q.value(1).toString();
         r.implementationId = q.value(2).toString();

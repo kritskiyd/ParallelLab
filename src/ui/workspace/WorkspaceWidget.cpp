@@ -500,6 +500,8 @@ void WorkspaceWidget::showResult(const RunResult &result) {
     if (result.samples.isEmpty() && result.status != ExecutionState::Completed)
         consoleTabs_->setCurrentIndex(2);
     QString text = stateName(result.status) + QStringLiteral("\nКод завершения: %1\n").arg(result.exitCode);
+    text += result.savedInHistory ? QStringLiteral("Запись добавлена в историю.\n")
+                                  : QStringLiteral("Результат не записан в историю.\n");
     if (result.representativeTimeMs)
         text += QStringLiteral("Wall-clock process time (медиана): %1 мс\n")
                     .arg(*result.representativeTimeMs, 0, 'f', 3);
