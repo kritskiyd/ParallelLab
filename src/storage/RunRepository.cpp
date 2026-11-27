@@ -117,6 +117,10 @@ QVector<RunResult> RunRepository::list(const QString &experimentId, QString *err
         r.configuration.timeoutMs = c["timeoutMs"].toInt();
         for (const auto &a : c["arguments"].toArray())
             r.configuration.arguments.append(a.toString());
+        if (r.technology == Technology::OpenMP && c.contains("openMpThreads"))
+            r.configuration.openMpThreads = c["openMpThreads"].toInt();
+        if (r.technology == Technology::MPI && c.contains("mpiProcesses"))
+            r.configuration.mpiProcesses = c["mpiProcesses"].toInt();
         r.sourceHash = q.value(5).toString();
         r.sourceDirectory = q.value(6).toString();
         r.compilerName = q.value(7).toString();

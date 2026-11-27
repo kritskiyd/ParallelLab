@@ -5,6 +5,7 @@
 #include <QWidget>
 class QTabWidget;
 class QComboBox;
+class QFormLayout;
 class QTreeWidget;
 class QSpinBox;
 class QLineEdit;
@@ -41,6 +42,8 @@ class WorkspaceWidget : public QWidget {
         QString sizeText = QString::number(RunConfiguration{}.size);
         QString repetitionsText = QString::number(RunConfiguration{}.repetitions);
         QString argumentText;
+        QString openMpThreadsText = QStringLiteral("1");
+        QString mpiProcessesText = QStringLiteral("1");
         int timeoutSeconds = RunConfiguration{}.timeoutMs / 1000;
     };
 
@@ -61,10 +64,12 @@ class WorkspaceWidget : public QWidget {
     QComboBox *technologies_;
     QTreeWidget *files_;
     QTabWidget *consoleTabs_;
+    QFormLayout *runForm_;
     QVector<QPlainTextEdit *> consoles_;
     QSpinBox *timeout_;
-    QLineEdit *size_, *repeats_, *arguments_;
+    QLineEdit *size_, *repeats_, *arguments_, *openMpThreads_, *mpiProcesses_;
     QLabel *title_, *status_, *technologyLabel_, *sizeError_, *repetitionsError_;
+    QLabel *openMpThreadsError_, *mpiProcessesError_;
     QPushButton *run_, *stop_;
     bool outputTruncated_ = false;
     bool compilerAvailable_ = false;

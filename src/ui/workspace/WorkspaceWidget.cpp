@@ -144,6 +144,7 @@ WorkspaceWidget::WorkspaceWidget(ExperimentService &experiments, QWidget *parent
     heading->setObjectName("sectionTitle");
     right->addWidget(heading);
     auto *form = new QFormLayout;
+    runForm_ = form;
     form->setRowWrapPolicy(QFormLayout::WrapAllRows);
     technologyLabel_ = new QLabel;
     technologyLabel_->setObjectName("runTechnology");
@@ -167,6 +168,22 @@ WorkspaceWidget::WorkspaceWidget(ExperimentService &experiments, QWidget *parent
     repetitionsError_->setWordWrap(true);
     repetitionsError_->hide();
     form->addRow(repetitionsError_);
+    openMpThreads_ = new QLineEdit(RunDraft{}.openMpThreadsText);
+    openMpThreads_->setObjectName("openMpThreads");
+    openMpThreads_->setInputMethodHints(Qt::ImhDigitsOnly);
+    form->addRow(QStringLiteral("Потоки OpenMP"), openMpThreads_);
+    openMpThreadsError_ = new QLabel(QStringLiteral("Введите положительное целое число."));
+    openMpThreadsError_->setObjectName("errorLabel");
+    openMpThreadsError_->setWordWrap(true);
+    form->addRow(openMpThreadsError_);
+    mpiProcesses_ = new QLineEdit(RunDraft{}.mpiProcessesText);
+    mpiProcesses_->setObjectName("mpiProcesses");
+    mpiProcesses_->setInputMethodHints(Qt::ImhDigitsOnly);
+    form->addRow(QStringLiteral("Процессы MPI"), mpiProcesses_);
+    mpiProcessesError_ = new QLabel(QStringLiteral("Введите положительное целое число."));
+    mpiProcessesError_->setObjectName("errorLabel");
+    mpiProcessesError_->setWordWrap(true);
+    form->addRow(mpiProcessesError_);
     timeout_ = new QSpinBox;
     timeout_->setRange(1, 300);
     timeout_->setValue(10);
@@ -180,6 +197,8 @@ WorkspaceWidget::WorkspaceWidget(ExperimentService &experiments, QWidget *parent
     form->addRow(QStringLiteral("Дополнительные аргументы"), arguments_);
     connect(size_, &QLineEdit::textChanged, this, &WorkspaceWidget::updateRunAvailability);
     connect(repeats_, &QLineEdit::textChanged, this, &WorkspaceWidget::updateRunAvailability);
+    connect(openMpThreads_, &QLineEdit::textChanged, this, &WorkspaceWidget::updateRunAvailability);
+    connect(mpiProcesses_, &QLineEdit::textChanged, this, &WorkspaceWidget::updateRunAvailability);
     right->addLayout(form);
     auto *measurement = new QLabel(QStringLiteral("Wall-clock process time\nМедиана успешных повторов"));
     measurement->setObjectName("mutedLabel");
@@ -224,6 +243,7 @@ WorkspaceWidget::WorkspaceWidget(ExperimentService &experiments, QWidget *parent
     layout->addWidget(status_);
     auto *shortcut = new QShortcut(QKeySequence::Save, this);
     connect(shortcut, &QShortcut::activated, this, [this] { saveAll(); });
+    updateRunAvailability();
 }
 void WorkspaceWidget::openFile(const QString &relative, const std::optional<QString> &preparedText) {
     for (int i = 0; i < editors_->count(); ++i)
@@ -265,6 +285,7 @@ void WorkspaceWidget::refresh(const std::optional<QString> &firstSourceText) {
         technologies_->setCurrentIndex(technologies_->findData(static_cast<int>(technology_)));
     }
     showImplementation(firstSourceText);
+    updateRunAvailability();
 }
 const Implementation *WorkspaceWidget::selectedImplementation() const {
     const auto &current = experiments_.current();
@@ -303,6 +324,7 @@ void WorkspaceWidget::selectImplementation(Technology technology) {
     consoleTabs_->setCurrentIndex(0);
     shownState_ = ExecutionState::Idle;
     showImplementation(firstSourceText);
+    updateRunAvailability();
     emit dirtyChanged();
 }
 void WorkspaceWidget::showImplementation(const std::optional<QString> &firstSourceText) {
@@ -338,14 +360,16 @@ void WorkspaceWidget::switchExperiment(const QString &id) {
     if (experimentId_ == id)
         return;
     if (!experimentId_.isEmpty())
-        runDrafts_.insert(experimentId_,
-                          {size_->text(), repeats_->text(), arguments_->text(), timeout_->value()});
+        runDrafts_.insert(experimentId_, {size_->text(), repeats_->text(), arguments_->text(),
+                                          openMpThreads_->text(), mpiProcesses_->text(), timeout_->value()});
     experimentId_ = id;
     const auto draft = runDrafts_.value(id);
     size_->setText(draft.sizeText);
     repeats_->setText(draft.repetitionsText);
     timeout_->setValue(draft.timeoutSeconds);
     arguments_->setText(draft.argumentText);
+    openMpThreads_->setText(draft.openMpThreadsText);
+    mpiProcesses_->setText(draft.mpiProcessesText);
     clearOutput();
     consoleTabs_->setCurrentIndex(0);
     shownState_ = ExecutionState::Idle;
@@ -400,19 +424,31 @@ RunConfiguration WorkspaceWidget::configuration() const {
     c.repetitions = repeats_->text().toInt();
     c.timeoutMs = timeout_->value() * 1000;
     c.arguments = QProcess::splitCommand(arguments_->text());
+    if (technology_ == Technology::OpenMP)
+        c.openMpThreads = openMpThreads_->text().toInt();
+    if (technology_ == Technology::MPI)
+        c.mpiProcesses = mpiProcesses_->text().toInt();
     return c;
 }
 bool WorkspaceWidget::hasValidRunParameters() const {
     const auto parameters = configuration();
-    return parameters.hasValidSize() && parameters.hasValidRepetitions();
+    return parameters.hasValidSize() && parameters.hasValidRepetitions() &&
+           parameters.hasValidParallelism(technology_);
 }
 void WorkspaceWidget::updateRunAvailability() {
     const auto parameters = configuration();
     sizeError_->setVisible(!parameters.hasValidSize());
     repetitionsError_->setVisible(!parameters.hasValidRepetitions());
+    const bool openMpSelected = technology_ == Technology::OpenMP && selectedImplementation();
+    const bool mpiSelected = technology_ == Technology::MPI && selectedImplementation();
+    const bool validParallelism = parameters.hasValidParallelism(technology_);
+    runForm_->setRowVisible(openMpThreads_, openMpSelected);
+    runForm_->setRowVisible(openMpThreadsError_, openMpSelected && !validParallelism);
+    runForm_->setRowVisible(mpiProcesses_, mpiSelected);
+    runForm_->setRowVisible(mpiProcessesError_, mpiSelected && !validParallelism);
     const bool busy = shownState_ == ExecutionState::Compiling || shownState_ == ExecutionState::Running;
     run_->setEnabled(!busy && compilerAvailable_ && canRunSelectedImplementation() &&
-                     parameters.hasValidSize() && parameters.hasValidRepetitions());
+                     parameters.hasValidSize() && parameters.hasValidRepetitions() && validParallelism);
 }
 void WorkspaceWidget::appendOutput(const QString &text, int channel) {
     if (outputCharacters_ >= 256 * 1024) {
@@ -439,6 +475,8 @@ void WorkspaceWidget::setExecutionState(ExecutionState state, bool available) {
     repeats_->setEnabled(!busy);
     timeout_->setEnabled(!busy);
     arguments_->setEnabled(!busy);
+    openMpThreads_->setEnabled(!busy);
+    mpiProcesses_->setEnabled(!busy);
     const QString implementation = technologyName(technology_);
     technologyLabel_->setText(implementation);
     status_->setText(stateName(state) + QStringLiteral("  |  UTF-8  |  ") + implementation);

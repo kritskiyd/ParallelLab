@@ -49,12 +49,22 @@ QString executionEnvironmentName(ExecutionEnvironment environment) {
     return {};
 }
 QJsonObject RunConfiguration::toJson() const {
-    return {{"executionEnvironment", environment == ExecutionEnvironment::Docker ? "docker" : "native"},
-            {"size", size},
-            {"repetitions", repetitions},
-            {"timeoutMs", timeoutMs},
-            {"arguments", QJsonArray::fromStringList(arguments)},
-            {"metric", "wall-clock process time"}};
+    QJsonObject object{
+        {"executionEnvironment", environment == ExecutionEnvironment::Docker ? "docker" : "native"},
+        {"size", size},
+        {"repetitions", repetitions},
+        {"timeoutMs", timeoutMs},
+        {"arguments", QJsonArray::fromStringList(arguments)},
+        {"metric", "wall-clock process time"}};
+    if (openMpThreads)
+        object["openMpThreads"] = *openMpThreads;
+    if (mpiProcesses)
+        object["mpiProcesses"] = *mpiProcesses;
+    return object;
+}
+bool RunConfiguration::hasValidParallelism(Technology technology) const {
+    return (technology != Technology::OpenMP || openMpThreads.value_or(0) > 0) &&
+           (technology != Technology::MPI || mpiProcesses.value_or(0) > 0);
 }
 QJsonObject SystemSnapshot::toJson() const {
     QJsonObject o{{"cpuModel", cpuModel},

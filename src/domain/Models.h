@@ -35,8 +35,11 @@ struct RunConfiguration {
     int repetitions = 1;
     int timeoutMs = 10000;
     QStringList arguments;
+    std::optional<int> openMpThreads;
+    std::optional<int> mpiProcesses;
     bool hasValidSize() const { return size >= 1 && size <= maxSize; }
     bool hasValidRepetitions() const { return repetitions >= 1 && repetitions <= maxRepetitions; }
+    bool hasValidParallelism(Technology technology) const;
     QJsonObject toJson() const;
 };
 struct SystemSnapshot {

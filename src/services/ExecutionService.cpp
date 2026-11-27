@@ -58,6 +58,8 @@ bool ExecutionService::start(const Experiment &e, const RunConfiguration &c,
                            [&](const Implementation &i) { return i.id == implementationId; });
     if (selected == e.implementations.cend() || selected->technology != backend_->technology())
         return fail(QStringLiteral("Реализация не поддерживается."));
+    if (!c.hasValidParallelism(selected->technology))
+        return fail(QStringLiteral("Число потоков или процессов должно быть положительным целым."));
     result_ = {};
     result_.id = newId();
     result_.experimentId = e.id;
@@ -65,6 +67,10 @@ bool ExecutionService::start(const Experiment &e, const RunConfiguration &c,
     result_.implementationId = selected->id;
     result_.technology = selected->technology;
     result_.configuration = c;
+    if (selected->technology != Technology::OpenMP)
+        result_.configuration.openMpThreads.reset();
+    if (selected->technology != Technology::MPI)
+        result_.configuration.mpiProcesses.reset();
     result_.snapshot = captureSystem();
     result_.createdAt = QDateTime::currentDateTimeUtc();
     result_.compilerName = toolchain.compilerPath;

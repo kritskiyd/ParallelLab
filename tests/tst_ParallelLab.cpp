@@ -491,6 +491,8 @@ class ParallelLabTests : public QObject {
         RunConfiguration c;
         c.size = 12;
         c.repetitions = 3;
+        c.openMpThreads = 2;
+        c.mpiProcesses = 3;
         const auto r = execute(c);
         QVERIFY2(r.has_value(), qPrintable(fixture_->error));
         QCOMPARE(r->status, ExecutionState::Completed);
@@ -498,7 +500,15 @@ class ParallelLabTests : public QObject {
         QCOMPARE(r->samples.size(), 3);
         QVERIFY(r->representativeTimeMs.has_value());
         QCOMPARE(r->sourceHash.size(), 64);
+        QVERIFY(!r->configuration.openMpThreads);
+        QVERIFY(!r->configuration.mpiProcesses);
         QCOMPARE(fixture_->runs.count(), 1);
+        QSqlQuery record(fixture_->db.database());
+        QVERIFY(record.exec("SELECT configuration_json FROM runs"));
+        QVERIFY(record.next());
+        const auto configuration = QJsonDocument::fromJson(record.value(0).toByteArray()).object();
+        QVERIFY(!configuration.contains("openMpThreads"));
+        QVERIFY(!configuration.contains("mpiProcesses"));
     }
     void explicitCompilerWithEmptyPath() {
         if (!compiler_.available)
@@ -1090,6 +1100,72 @@ class ParallelLabTests : public QObject {
         QCOMPARE(tabs->count(), 1);
         QCOMPARE(fixture_->service->current()->formatVersion, 1);
     }
+    void workspaceKeepsParallelismSeparate() {
+        const QDir root(fixture_->temp.path());
+        QJsonArray implementations;
+        for (int technology : {0, 1, 2}) {
+            const auto relative = QString("tech-%1.cpp").arg(technology);
+            QVERIFY(writeBytes(root.filePath(relative), "// source\n"));
+            implementations.append(QJsonObject{
+                {"id", newId()}, {"technology", technology}, {"sourceFiles", QJsonArray{relative}}});
+        }
+        auto manifest = candidateManifest();
+        manifest["formatVersion"] = 2;
+        manifest["implementations"] = implementations;
+        const auto path = root.filePath("experiment.json");
+        QVERIFY(writeBytes(path, QJsonDocument(manifest).toJson()));
+        QVERIFY2(fixture_->service->open(path, &fixture_->error), qPrintable(fixture_->error));
+
+        ExperimentWindow ui(*fixture_);
+        ui.window.show();
+        ui.window.setPage(2);
+        auto *workspace = ui.window.findChild<WorkspaceWidget *>();
+        auto *selector = workspace->findChild<QComboBox *>("implementationSelector");
+        auto *threads = workspace->findChild<QLineEdit *>("openMpThreads");
+        auto *processes = workspace->findChild<QLineEdit *>("mpiProcesses");
+        QCOMPARE(selector->currentIndex(), 0);
+        QVERIFY(threads->isHidden() && processes->isHidden());
+        QVERIFY(workspace->hasValidRunParameters());
+
+        QTest::keyClick(selector, Qt::Key_Down);
+        QCOMPARE(selector->currentIndex(), 1);
+        QVERIFY(threads->isVisible() && processes->isHidden());
+        threads->setText("0");
+        QVERIFY(!workspace->hasValidRunParameters());
+        threads->setText("8");
+        QVERIFY(workspace->hasValidRunParameters());
+        QCOMPARE(workspace->configuration().openMpThreads.value_or(0), 8);
+        QVERIFY(!workspace->configuration().mpiProcesses);
+        const auto openMp = workspace->configuration().toJson();
+        QCOMPARE(openMp["openMpThreads"].toInt(), 8);
+        QVERIFY(!openMp.contains("mpiProcesses"));
+
+        QTest::keyClick(selector, Qt::Key_Down);
+        QCOMPARE(selector->currentIndex(), 2);
+        QVERIFY(threads->isHidden() && processes->isVisible());
+        processes->setText("2.5");
+        QVERIFY(!workspace->hasValidRunParameters());
+        processes->setText("3");
+        QVERIFY(workspace->hasValidRunParameters());
+        QCOMPARE(workspace->configuration().mpiProcesses.value_or(0), 3);
+        QVERIFY(!workspace->configuration().openMpThreads);
+        const auto mpi = workspace->configuration().toJson();
+        QCOMPARE(mpi["mpiProcesses"].toInt(), 3);
+        QVERIFY(!mpi.contains("openMpThreads"));
+        QTest::keyClick(selector, Qt::Key_Up);
+        QCOMPARE(threads->text(), QString("8"));
+        QTest::keyClick(selector, Qt::Key_Down);
+        QCOMPARE(processes->text(), QString("3"));
+
+        fixture_->service->closeCurrent();
+        QVERIFY2(fixture_->service->open(path, &fixture_->error), qPrintable(fixture_->error));
+        QCOMPARE(selector->currentIndex(), 0);
+        QVERIFY(threads->isHidden() && processes->isHidden());
+        QTest::keyClick(selector, Qt::Key_Down);
+        QCOMPARE(threads->text(), QString("8"));
+        QTest::keyClick(selector, Qt::Key_Down);
+        QCOMPARE(processes->text(), QString("3"));
+    }
     void sequentialBaseline_data() {
         QTest::addColumn<bool>("hasBaseline");
         QTest::newRow("sequential-is-not-first") << true;
@@ -1181,7 +1257,7 @@ class ParallelLabTests : public QObject {
         auto *run = workspace->findChild<QPushButton *>("runButton");
         auto *selector = workspace->findChild<QComboBox *>("implementationSelector");
         const auto errors = workspace->findChildren<QLabel *>("errorLabel");
-        QCOMPARE(errors.size(), 2);
+        QCOMPARE(errors.size(), 4);
         auto *error = errors.at(isSize ? 0 : 1);
         QVERIFY(run->isEnabled());
         QVERIFY(error->isHidden());
