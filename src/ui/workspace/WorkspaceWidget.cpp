@@ -230,6 +230,9 @@ WorkspaceWidget::WorkspaceWidget(ExperimentService &experiments, QWidget *parent
         consoles_.append(console);
         consoleTabs_->addTab(console, name);
     }
+    consoleTabs_->setTabToolTip(0, QStringLiteral("Запуск и стандартный вывод программы (stdout)"));
+    consoleTabs_->setTabToolTip(1, QStringLiteral("Диагностика запуска и ошибки программы (stderr)"));
+    consoleTabs_->setTabToolTip(2, QStringLiteral("Команда, вывод и ошибки компилятора"));
     connect(clear, &QPushButton::clicked, this, &WorkspaceWidget::clearOutput);
     consoleLayout->addWidget(consoleTabs_);
     vertical->addWidget(horizontal);
@@ -451,19 +454,17 @@ void WorkspaceWidget::updateRunAvailability() {
                      parameters.hasValidSize() && parameters.hasValidRepetitions() && validParallelism);
 }
 void WorkspaceWidget::appendOutput(const QString &text, int channel) {
-    if (outputCharacters_ >= 256 * 1024) {
-        if (!outputTruncated_) {
-            consoles_[channel]->appendPlainText(QStringLiteral("Вывод интерфейса усечён: лимит 256 КиБ."));
-            outputTruncated_ = true;
-        }
-        return;
-    }
-    const QString accepted = text.left(256 * 1024 - outputCharacters_);
+    constexpr int visibleLimit = 256 * 1024;
+    const QString accepted = text.left(visibleLimit - outputCharacters_);
     outputCharacters_ += accepted.size();
     auto *console = consoles_[qBound(0, channel, 2)];
     QTextCursor cursor = console->textCursor();
     cursor.movePosition(QTextCursor::End);
     cursor.insertText(accepted);
+    if (accepted.size() < text.size() && !outputTruncated_) {
+        cursor.insertText(QStringLiteral("\nВывод интерфейса усечён: лимит 262 144 символа.\n"));
+        outputTruncated_ = true;
+    }
     console->setTextCursor(cursor);
 }
 void WorkspaceWidget::setExecutionState(ExecutionState state, bool available) {
@@ -499,10 +500,8 @@ void WorkspaceWidget::setExecutionState(ExecutionState state, bool available) {
         consoleTabs_->setCurrentIndex(1);
 }
 void WorkspaceWidget::showResult(const RunResult &result) {
-    if (result.samples.isEmpty() && result.status != ExecutionState::Completed) {
-        consoles_[1]->setPlainText(result.buildOutput);
-        consoleTabs_->setCurrentIndex(1);
-    }
+    if (result.samples.isEmpty() && result.status != ExecutionState::Completed)
+        consoleTabs_->setCurrentIndex(2);
     QString text = stateName(result.status) + QStringLiteral("\nКод завершения: %1\n").arg(result.exitCode);
     if (result.representativeTimeMs)
         text += QStringLiteral("Wall-clock process time (медиана): %1 мс\n")

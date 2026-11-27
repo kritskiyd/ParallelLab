@@ -608,6 +608,101 @@ class ParallelLabTests : public QObject {
         QVERIFY(!r->representativeTimeMs);
         QVERIFY(r->samples.isEmpty());
     }
+    void consoleShowsOutputBeforeProcessFinishes() {
+        if (!compiler_.available)
+            QSKIP("GCC unavailable");
+        QVERIFY(fixture_->create());
+        QVERIFY(fixture_->code(R"CPP(#include <chrono>
+#include <fstream>
+#include <iostream>
+#include <thread>
+int main() {
+    std::cout << "iss27 stdout" << std::endl;
+    std::cerr << "iss27 stderr" << std::endl;
+    while (!std::ifstream("continue.flag").good())
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+}
+)CPP"));
+        ExperimentWindow ui(*fixture_);
+        ui.window.show();
+        ui.window.setPage(2);
+        auto *tabs = ui.window.findChild<QTabWidget *>("consoleTabs");
+        auto *standardOutput = qobject_cast<QPlainTextEdit *>(tabs->widget(0));
+        auto *errors = qobject_cast<QPlainTextEdit *>(tabs->widget(1));
+        auto *build = qobject_cast<QPlainTextEdit *>(tabs->widget(2));
+        QSignalSpy finished(&ui.execution, &ExecutionService::finished);
+        QVERIFY(ui.execution.start(*fixture_->service->current(), {}, compiler_, &fixture_->error));
+        QTRY_VERIFY_WITH_TIMEOUT(standardOutput->toPlainText().contains("iss27 stdout"), 12000);
+        QTRY_VERIFY_WITH_TIMEOUT(errors->toPlainText().contains("iss27 stderr"), 4000);
+        QVERIFY(standardOutput->toPlainText().contains(QStringLiteral("Запуск программы")));
+        QVERIFY(build->toPlainText().contains(QStringLiteral("Компилятор")));
+        QVERIFY(!build->toPlainText().contains("iss27 stdout"));
+        QCOMPARE(ui.execution.state(), ExecutionState::Running);
+        QVERIFY(finished.isEmpty());
+        const QDir runs(fixture_->temp.filePath("runs"));
+        const auto directories = runs.entryList(QDir::Dirs | QDir::NoDotAndDotDot);
+        QCOMPARE(directories.size(), 1);
+        QVERIFY(writeBytes(runs.filePath(directories.first() + "/source/continue.flag"), "continue"));
+        QTRY_COMPARE_WITH_TIMEOUT(finished.size(), 1, 10000);
+        const auto result = qvariant_cast<RunResult>(finished.first().first());
+        QCOMPARE(result.status, ExecutionState::Completed);
+        QVERIFY(result.standardOutput.contains("iss27 stdout"));
+        QVERIFY(result.standardError.contains("iss27 stderr"));
+    }
+    void consoleIdentifiesCompilerStartFailure() {
+        if (!compiler_.available)
+            QSKIP("GCC unavailable");
+        QVERIFY(fixture_->create());
+        ExperimentWindow ui(*fixture_);
+        auto invalid = compiler_;
+        invalid.compilerPath = fixture_->temp.filePath("removed-g++");
+        auto *tabs = ui.window.findChild<QTabWidget *>("consoleTabs");
+        QSignalSpy finished(&ui.execution, &ExecutionService::finished);
+        QVERIFY(ui.execution.start(*fixture_->service->current(), {}, invalid, &fixture_->error));
+        QTRY_COMPARE_WITH_TIMEOUT(finished.size(), 1, 10000);
+        const auto result = qvariant_cast<RunResult>(finished.first().first());
+        QCOMPARE(result.status, ExecutionState::Failed);
+        const auto message = QStringLiteral("Не удалось запустить компилятор.");
+        QVERIFY(result.buildOutput.contains(message));
+        QVERIFY(qobject_cast<QPlainTextEdit *>(tabs->widget(2))->toPlainText().contains(message));
+        QCOMPARE(tabs->currentIndex(), 2);
+        QVERIFY(result.samples.isEmpty());
+    }
+    void runReportsProgramStartFailureAfterSuccessfulBuild() {
+        if (!compiler_.available)
+            QSKIP("GCC unavailable");
+        class MissingProgramBackend : public SequentialBackend {
+          public:
+            ProcessCommand runCommand(const QString &directory, const RunConfiguration &) const override {
+                return {QDir(directory).filePath("missing-program"), {}, directory};
+            }
+        };
+        QVERIFY(fixture_->create());
+        ExecutionService execution(fixture_->runs, fixture_->temp.filePath("runs"),
+                                   std::make_unique<MissingProgramBackend>());
+        QSignalSpy finished(&execution, &ExecutionService::finished);
+        QVERIFY(execution.start(*fixture_->service->current(), {}, compiler_, &fixture_->error));
+        QTRY_COMPARE_WITH_TIMEOUT(finished.size(), 1, 20000);
+        const auto result = qvariant_cast<RunResult>(finished.first().first());
+        QCOMPARE(result.status, ExecutionState::Failed);
+        QVERIFY(result.buildOutput.contains(QStringLiteral("Код завершения компиляции: 0\n")));
+        QVERIFY(result.standardError.contains(QStringLiteral("Не удалось запустить программу.")));
+        QCOMPARE(result.samples.size(), 1);
+        QCOMPARE(result.samples.first().exitCode, -1);
+    }
+    void consoleMarksTruncationOnFirstOverflow() {
+        QVERIFY(fixture_->create());
+        ExperimentWindow ui(*fixture_);
+        auto *workspace = ui.window.findChild<WorkspaceWidget *>();
+        auto *tabs = workspace->findChild<QTabWidget *>("consoleTabs");
+        auto *standardOutput = qobject_cast<QPlainTextEdit *>(tabs->widget(0));
+        workspace->appendOutput(QString(256 * 1024 + 1, 'x'), 0);
+        const auto marker = QStringLiteral("Вывод интерфейса усечён");
+        QVERIFY(standardOutput->toPlainText().contains(marker));
+        workspace->appendOutput("further output", 0);
+        QCOMPARE(standardOutput->toPlainText().count(marker), 1);
+        QVERIFY(!standardOutput->toPlainText().contains("further output"));
+    }
     void compilationTracePreservesArguments() {
         if (!compiler_.available)
             QSKIP("GCC unavailable");
@@ -683,6 +778,7 @@ class ParallelLabTests : public QObject {
         QCOMPARE(r->status, ExecutionState::Failed);
         QCOMPARE(r->exitCode, 17);
         QVERIFY(r->standardError.contains("diagnostic"));
+        QVERIFY(r->standardError.contains(QStringLiteral("Программа завершилась с кодом 17.")));
         QVERIFY(!r->representativeTimeMs);
         QVERIFY(!r->samples[0].executionTimeMs);
     }

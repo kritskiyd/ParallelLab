@@ -136,7 +136,9 @@ void ExecutionService::launch(const ProcessCommand &c, int timeoutMs) {
     QStringList quoted;
     for (const auto &a : c.arguments)
         quoted.append('"' + QString(a).replace('"', "\\\"") + '"');
-    emit output('"' + c.program + "\" " + quoted.join(' ') + "\n", 2);
+    const bool compiling = state_ == ExecutionState::Compiling;
+    const auto origin = compiling ? QStringLiteral("Компилятор") : QStringLiteral("Запуск программы");
+    emit output(origin + QStringLiteral(": \"%1\" %2\n").arg(c.program, quoted.join(' ')), compiling ? 2 : 0);
     runner_.start(c.program, c.arguments, c.workingDirectory, timeoutMs,
                   toolchainEnvironment(result_.compilerName));
 }
@@ -154,8 +156,19 @@ void ExecutionService::processFinished(const ProcessOutcome &o) {
     QString out = QString::fromUtf8(o.standardOutput), err = QString::fromUtf8(o.standardError);
     if (o.truncated)
         err += QStringLiteral("\nВывод усечён: лимит 256 КиБ на процесс.\n");
+    QString diagnostic;
+    if (!o.started && !o.cancelled && !o.timedOut)
+        diagnostic = compiling ? QStringLiteral("Не удалось запустить компилятор.")
+                               : QStringLiteral("Не удалось запустить программу.");
+    else if (!compiling && o.started && !o.cancelled && !o.timedOut && o.exitCode != 0)
+        diagnostic = QStringLiteral("Программа завершилась с кодом %1.").arg(o.exitCode);
     if (!o.error.isEmpty())
-        err += '\n' + o.error;
+        diagnostic += '\n' + o.error;
+    if (!diagnostic.isEmpty()) {
+        const auto message = '\n' + diagnostic + '\n';
+        err += message;
+        emit output(message, compiling ? 2 : 1);
+    }
     if (compiling) {
         const auto exit = QStringLiteral("Код завершения компиляции: %1\n").arg(o.exitCode);
         result_.buildOutput += exit + out + err;
