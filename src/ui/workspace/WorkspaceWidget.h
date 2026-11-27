@@ -23,6 +23,7 @@ class WorkspaceWidget : public QWidget {
     RunConfiguration configuration() const;
     const Implementation *selectedImplementation() const;
     bool canRunSelectedImplementation() const;
+    bool hasValidRunParameters() const;
     void appendOutput(const QString &text, int channel);
     void setExecutionState(ExecutionState state, bool available);
     void showResult(const RunResult &result);
@@ -37,8 +38,10 @@ class WorkspaceWidget : public QWidget {
 
   private:
     struct RunDraft {
-        RunConfiguration configuration;
+        QString sizeText = QString::number(RunConfiguration{}.size);
+        QString repetitionsText = QString::number(RunConfiguration{}.repetitions);
         QString argumentText;
+        int timeoutSeconds = RunConfiguration{}.timeoutMs / 1000;
     };
 
     void openFile(const QString &relative, const std::optional<QString> &preparedText = std::nullopt);
@@ -46,6 +49,7 @@ class WorkspaceWidget : public QWidget {
     void showImplementation(const std::optional<QString> &firstSourceText);
     bool saveEditor(CodeEditor &editor);
     void clearOutput();
+    void updateRunAvailability();
     void switchExperiment(const QString &id);
     ExperimentService &experiments_;
     QString experimentId_;
@@ -58,11 +62,12 @@ class WorkspaceWidget : public QWidget {
     QTreeWidget *files_;
     QTabWidget *consoleTabs_;
     QVector<QPlainTextEdit *> consoles_;
-    QSpinBox *size_, *repeats_, *timeout_;
-    QLineEdit *arguments_;
-    QLabel *title_, *status_, *technologyLabel_;
+    QSpinBox *timeout_;
+    QLineEdit *size_, *repeats_, *arguments_;
+    QLabel *title_, *status_, *technologyLabel_, *sizeError_, *repetitionsError_;
     QPushButton *run_, *stop_;
     bool outputTruncated_ = false;
+    bool compilerAvailable_ = false;
     int outputCharacters_ = 0;
     ExecutionState shownState_ = ExecutionState::Idle;
 };

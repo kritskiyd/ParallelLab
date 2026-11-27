@@ -24,7 +24,6 @@
 #include <QScopeGuard>
 #include <QSettings>
 #include <QSignalSpy>
-#include <QSpinBox>
 #include <QSqlQuery>
 #include <QStandardPaths>
 #include <QTabBar>
@@ -990,6 +989,56 @@ class ParallelLabTests : public QObject {
         QCOMPARE(saved.first().implementationId, baselineId);
         QCOMPARE(saved.first().compilerFlags, QStringList({"-std=c++20", "-O2", "-Wall", "-Wextra"}));
     }
+    void invalidWorkspaceRunParameters_data() {
+        QTest::addColumn<bool>("isSize");
+        QTest::addColumn<QString>("invalidText");
+        QTest::newRow("empty-size") << true << QString("");
+        QTest::newRow("fractional-size") << true << QString("1.5");
+        QTest::newRow("size-over-limit") << true << QString::number(RunConfiguration::maxSize + 1);
+        QTest::newRow("negative-repeats") << false << QString("-3");
+        QTest::newRow("zero-repeats") << false << QString("0");
+        QTest::newRow("repeats-over-limit") << false << QString::number(RunConfiguration::maxRepetitions + 1);
+    }
+    void invalidWorkspaceRunParameters() {
+        QFETCH(bool, isSize);
+        QFETCH(QString, invalidText);
+        QVERIFY(fixture_->create());
+        ExperimentWindow ui(*fixture_);
+        ui.window.show();
+        ui.window.setPage(2);
+        auto *workspace = ui.window.findChild<WorkspaceWidget *>();
+        workspace->setExecutionState(ExecutionState::Idle, true);
+        auto *input = workspace->findChild<QLineEdit *>(isSize ? "problemSize" : "repetitionCount");
+        auto *run = workspace->findChild<QPushButton *>("runButton");
+        auto *selector = workspace->findChild<QComboBox *>("implementationSelector");
+        const auto errors = workspace->findChildren<QLabel *>("errorLabel");
+        QCOMPARE(errors.size(), 2);
+        auto *error = errors.at(isSize ? 0 : 1);
+        QVERIFY(run->isEnabled());
+        QVERIFY(error->isHidden());
+
+        input->setText(invalidText);
+        QVERIFY(error->isVisible());
+        QVERIFY(!run->isEnabled());
+        QVERIFY(!workspace->hasValidRunParameters());
+        QSignalSpy started(workspace, &WorkspaceWidget::runRequested);
+        QTest::mouseClick(run, Qt::LeftButton);
+        QCOMPARE(started.size(), 0);
+        QCOMPARE(input->text(), invalidText);
+        QTest::keyClick(selector, Qt::Key_Down);
+        QTest::keyClick(selector, Qt::Key_Home);
+        workspace->setExecutionState(ExecutionState::Idle, true);
+        QCOMPARE(input->text(), invalidText);
+        QVERIFY(!run->isEnabled());
+
+        input->setText(
+            QString::number(isSize ? RunConfiguration::maxSize : RunConfiguration::maxRepetitions));
+        QVERIFY(run->isEnabled());
+        QVERIFY(error->isHidden());
+        input->setText("1");
+        QVERIFY(run->isEnabled());
+        QVERIFY(workspace->hasValidRunParameters());
+    }
     void rejectInvalidV2Implementation_data() {
         QTest::addColumn<QString>("problem");
         for (const auto *problem : {"technology", "id", "duplicate-path", "missing-file", "native-cuda"})
@@ -1086,9 +1135,9 @@ class ParallelLabTests : public QObject {
         auto *editor = qobject_cast<CodeEditor *>(editors->currentWidget());
         QVERIFY(editor);
         editor->appendPlainText("// temporary draft");
-        auto *size = workspace->findChild<QSpinBox *>("problemSize");
+        auto *size = workspace->findChild<QLineEdit *>("problemSize");
         auto *arguments = workspace->findChild<QLineEdit *>("runArguments");
-        size->setValue(17);
+        size->setText("17");
         arguments->setText("\"two words\"");
         goTo(1);
         goTo(2);
@@ -1133,7 +1182,7 @@ class ParallelLabTests : public QObject {
         QCOMPARE(session.current()->id, existing.id);
         QCOMPARE(selector->currentData().toString(), existing.id);
         QCOMPARE(nav->currentRow(), 2);
-        QCOMPARE(size->value(), RunConfiguration{}.size);
+        QCOMPARE(size->text(), QString::number(RunConfiguration{}.size));
         QVERIFY(arguments->text().isEmpty());
         QCOMPARE(qobject_cast<CodeEditor *>(editors->currentWidget())->toPlainText(),
                  QString("int main() { return 9; }\n"));
@@ -1142,7 +1191,7 @@ class ParallelLabTests : public QObject {
         QVERIFY(index >= 0);
         QTest::keyClick(selector, index < selector->currentIndex() ? Qt::Key_Up : Qt::Key_Down);
         QCOMPARE(session.current()->id, createdId);
-        QCOMPARE(size->value(), 17);
+        QCOMPARE(size->text(), QString("17"));
         QCOMPARE(arguments->text(), QString("\"two words\""));
         QVERIFY(qobject_cast<CodeEditor *>(editors->currentWidget())
                     ->toPlainText()
@@ -1166,6 +1215,8 @@ class ParallelLabTests : public QObject {
         window.show();
         QVERIFY(fixture_->create());
         window.setPage(2);
+        window.findChild<QLineEdit *>("problemSize")->setText("7");
+        window.findChild<QLineEdit *>("repetitionCount")->setText("3");
         auto *runButton = window.findChild<QPushButton *>("runButton");
         QVERIFY(runButton);
         QVERIFY(runButton->isEnabled());
@@ -1175,7 +1226,13 @@ class ParallelLabTests : public QObject {
         const auto result = qvariant_cast<RunResult>(done[0][0]);
         QCOMPARE(result.status, ExecutionState::Completed);
         QVERIFY(result.standardOutput.contains("verification=OK"));
+        QCOMPARE(result.configuration.size, 7);
+        QCOMPARE(result.configuration.repetitions, 3);
+        QCOMPARE(result.samples.size(), 3);
         QCOMPARE(history.count(), 1);
+        const auto record = history.list().first();
+        QCOMPARE(record.configuration.size, 7);
+        QCOMPARE(record.configuration.repetitions, 3);
         if (qEnvironmentVariableIsSet("PARALLELLAB_QA_DIR")) {
             const QString root = qEnvironmentVariable("PARALLELLAB_QA_DIR");
             QTest::qWait(100);
@@ -1229,9 +1286,9 @@ class ParallelLabTests : public QObject {
         if (editor)
             editor->appendPlainText("// unsaved changes");
         const QString draft = editor ? editor->toPlainText() : QString{};
-        auto *size = workspace->findChild<QSpinBox *>("problemSize");
+        auto *size = workspace->findChild<QLineEdit *>("problemSize");
         auto *arguments = workspace->findChild<QLineEdit *>("runArguments");
-        size->setValue(57);
+        size->setText("57");
         arguments->setText("argument");
         workspace->appendOutput("Current console\n", 0);
         auto *console =
@@ -1267,7 +1324,7 @@ class ParallelLabTests : public QObject {
         } else {
             QVERIFY(workspace->findChild<QWidget *>("emptyWorkspace")->isVisible());
         }
-        QCOMPARE(size->value(), 57);
+        QCOMPARE(size->text(), QString("57"));
         QCOMPARE(arguments->text(), QString("argument"));
         QCOMPARE(console->toPlainText(), QString("Current console\n"));
         QCOMPARE(catalogChanges(*fixture_), beforeChanges);
@@ -1323,8 +1380,8 @@ class ParallelLabTests : public QObject {
         if (dirty)
             editor->appendPlainText("// keep my draft");
         const QString draft = editor ? editor->toPlainText() : QString{};
-        auto *size = workspace->findChild<QSpinBox *>("problemSize");
-        size->setValue(51);
+        auto *size = workspace->findChild<QLineEdit *>("problemSize");
+        size->setText("51");
         workspace->appendOutput("Current console\n", 0);
         auto *console =
             qobject_cast<QPlainTextEdit *>(workspace->findChild<QTabWidget *>("consoleTabs")->widget(0));
@@ -1381,7 +1438,7 @@ class ParallelLabTests : public QObject {
             QCOMPARE(tabs->currentWidget(), editor);
             QCOMPARE(editor->toPlainText(), draft);
             QVERIFY(workspace->hasChanges());
-            QCOMPARE(size->value(), 51);
+            QCOMPARE(size->text(), QString("51"));
             QCOMPARE(console->toPlainText(), QString("Current console\n"));
             QCOMPARE(catalogChanges(*fixture_), beforeChanges);
             QCOMPARE(fixture_->service->readSource("src/sequential/main.cpp", &fixture_->error), original);
@@ -1459,9 +1516,9 @@ class ParallelLabTests : public QObject {
         QCOMPARE(manifest.value("formatVersion").toInt(), 1);
         QCOMPARE(manifest.value("id").toString(), created.id);
 
-        auto *size = workspace->findChild<QSpinBox *>("problemSize");
+        auto *size = workspace->findChild<QLineEdit *>("problemSize");
         auto *arguments = workspace->findChild<QLineEdit *>("runArguments");
-        size->setValue(31);
+        size->setText("31");
         arguments->setText("\"two words\"");
         const auto changesBeforeClose = catalogChanges(*fixture_);
         QSignalSpy changed(fixture_->service.get(), &ExperimentService::changed);
@@ -1513,7 +1570,7 @@ class ParallelLabTests : public QObject {
         auto *reopenedEditor = qobject_cast<CodeEditor *>(tabs->currentWidget());
         QVERIFY(reopenedEditor);
         QCOMPARE(reopenedEditor->toPlainText(), code);
-        QCOMPARE(size->value(), 31);
+        QCOMPARE(size->text(), QString("31"));
         QCOMPARE(arguments->text(), QString("\"two words\""));
     }
     void closeExperimentWithDraft_data() {
@@ -1656,8 +1713,8 @@ class ParallelLabTests : public QObject {
         const auto originalText = editor->toPlainText();
         editor->appendPlainText("// unsaved work");
         const QString draft = editor->toPlainText();
-        auto *size = workspace->findChild<QSpinBox *>("problemSize");
-        size->setValue(57);
+        auto *size = workspace->findChild<QLineEdit *>("problemSize");
+        size->setText("57");
         workspace->appendOutput("Console content\n", 0);
         auto *selector = window.findChild<QComboBox *>("experimentSelector");
         QCOMPARE(selector->currentData().toString(), currentId);
@@ -1694,7 +1751,7 @@ class ParallelLabTests : public QObject {
         QCOMPARE(tabs->currentWidget(), editor);
         QCOMPARE(editor->toPlainText(), draft);
         QVERIFY(workspace->hasChanges());
-        QCOMPARE(size->value(), 57);
+        QCOMPARE(size->text(), QString("57"));
         auto *console = workspace->findChild<QTabWidget *>("consoleTabs");
         QCOMPARE(qobject_cast<QPlainTextEdit *>(console->widget(0))->toPlainText(),
                  QString("Console content\n"));

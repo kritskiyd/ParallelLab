@@ -148,15 +148,25 @@ WorkspaceWidget::WorkspaceWidget(ExperimentService &experiments, QWidget *parent
     technologyLabel_ = new QLabel;
     technologyLabel_->setObjectName("runTechnology");
     form->addRow(QStringLiteral("Технология"), technologyLabel_);
-    size_ = new QSpinBox;
+    size_ = new QLineEdit(RunDraft{}.sizeText);
     size_->setObjectName("problemSize");
-    size_->setRange(1, 4096);
-    size_->setValue(100);
+    size_->setInputMethodHints(Qt::ImhDigitsOnly);
     form->addRow(QStringLiteral("Размер матрицы N"), size_);
-    repeats_ = new QSpinBox;
-    repeats_->setRange(1, 30);
-    repeats_->setValue(1);
+    sizeError_ = new QLabel(QStringLiteral("Введите целое число от 1 до %1.").arg(RunConfiguration::maxSize));
+    sizeError_->setObjectName("errorLabel");
+    sizeError_->setWordWrap(true);
+    sizeError_->hide();
+    form->addRow(sizeError_);
+    repeats_ = new QLineEdit(RunDraft{}.repetitionsText);
+    repeats_->setObjectName("repetitionCount");
+    repeats_->setInputMethodHints(Qt::ImhDigitsOnly);
     form->addRow(QStringLiteral("Повторы"), repeats_);
+    repetitionsError_ =
+        new QLabel(QStringLiteral("Введите целое число от 1 до %1.").arg(RunConfiguration::maxRepetitions));
+    repetitionsError_->setObjectName("errorLabel");
+    repetitionsError_->setWordWrap(true);
+    repetitionsError_->hide();
+    form->addRow(repetitionsError_);
     timeout_ = new QSpinBox;
     timeout_->setRange(1, 300);
     timeout_->setValue(10);
@@ -168,6 +178,8 @@ WorkspaceWidget::WorkspaceWidget(ExperimentService &experiments, QWidget *parent
     arguments_->setToolTip(
         QStringLiteral("Аргументы после N. Для значений с пробелами используйте двойные кавычки."));
     form->addRow(QStringLiteral("Дополнительные аргументы"), arguments_);
+    connect(size_, &QLineEdit::textChanged, this, &WorkspaceWidget::updateRunAvailability);
+    connect(repeats_, &QLineEdit::textChanged, this, &WorkspaceWidget::updateRunAvailability);
     right->addLayout(form);
     auto *measurement = new QLabel(QStringLiteral("Wall-clock process time\nМедиана успешных повторов"));
     measurement->setObjectName("mutedLabel");
@@ -326,12 +338,13 @@ void WorkspaceWidget::switchExperiment(const QString &id) {
     if (experimentId_ == id)
         return;
     if (!experimentId_.isEmpty())
-        runDrafts_.insert(experimentId_, {configuration(), arguments_->text()});
+        runDrafts_.insert(experimentId_,
+                          {size_->text(), repeats_->text(), arguments_->text(), timeout_->value()});
     experimentId_ = id;
     const auto draft = runDrafts_.value(id);
-    size_->setValue(draft.configuration.size);
-    repeats_->setValue(draft.configuration.repetitions);
-    timeout_->setValue(draft.configuration.timeoutMs / 1000);
+    size_->setText(draft.sizeText);
+    repeats_->setText(draft.repetitionsText);
+    timeout_->setValue(draft.timeoutSeconds);
     arguments_->setText(draft.argumentText);
     clearOutput();
     consoleTabs_->setCurrentIndex(0);
@@ -383,11 +396,23 @@ bool WorkspaceWidget::confirmLeave() {
 }
 RunConfiguration WorkspaceWidget::configuration() const {
     RunConfiguration c;
-    c.size = size_->value();
-    c.repetitions = repeats_->value();
+    c.size = size_->text().toInt();
+    c.repetitions = repeats_->text().toInt();
     c.timeoutMs = timeout_->value() * 1000;
     c.arguments = QProcess::splitCommand(arguments_->text());
     return c;
+}
+bool WorkspaceWidget::hasValidRunParameters() const {
+    const auto parameters = configuration();
+    return parameters.hasValidSize() && parameters.hasValidRepetitions();
+}
+void WorkspaceWidget::updateRunAvailability() {
+    const auto parameters = configuration();
+    sizeError_->setVisible(!parameters.hasValidSize());
+    repetitionsError_->setVisible(!parameters.hasValidRepetitions());
+    const bool busy = shownState_ == ExecutionState::Compiling || shownState_ == ExecutionState::Running;
+    run_->setEnabled(!busy && compilerAvailable_ && canRunSelectedImplementation() &&
+                     parameters.hasValidSize() && parameters.hasValidRepetitions());
 }
 void WorkspaceWidget::appendOutput(const QString &text, int channel) {
     if (outputCharacters_ >= 256 * 1024) {
@@ -407,7 +432,7 @@ void WorkspaceWidget::appendOutput(const QString &text, int channel) {
 }
 void WorkspaceWidget::setExecutionState(ExecutionState state, bool available) {
     const bool busy = state == ExecutionState::Compiling || state == ExecutionState::Running;
-    run_->setEnabled(!busy && available && canRunSelectedImplementation());
+    compilerAvailable_ = available;
     stop_->setEnabled(busy);
     technologies_->setEnabled(!busy);
     size_->setEnabled(!busy);
@@ -421,7 +446,10 @@ void WorkspaceWidget::setExecutionState(ExecutionState state, bool available) {
                      : !canRunSelectedImplementation()
                          ? QStringLiteral("Запуск этой технологии пока недоступен")
                          : QString{});
-    if (shownState_ == state)
+    const auto previousState = shownState_;
+    shownState_ = state;
+    updateRunAvailability();
+    if (previousState == state)
         return;
     if (state == ExecutionState::Compiling) {
         clearOutput();
@@ -431,7 +459,6 @@ void WorkspaceWidget::setExecutionState(ExecutionState state, bool available) {
         consoleTabs_->setCurrentIndex(0);
     if (state == ExecutionState::Failed || state == ExecutionState::TimedOut)
         consoleTabs_->setCurrentIndex(1);
-    shownState_ = state;
 }
 void WorkspaceWidget::showResult(const RunResult &result) {
     if (result.samples.isEmpty() && result.status != ExecutionState::Completed) {

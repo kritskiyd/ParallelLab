@@ -547,7 +547,8 @@ void MainWindow::openExperiment(const QString &path) {
     setPage(2);
 }
 void MainWindow::run() {
-    if (!workspace_->canRunSelectedImplementation() || !workspace_->saveAll())
+    if (!workspace_->canRunSelectedImplementation() || !workspace_->hasValidRunParameters() ||
+        !workspace_->saveAll())
         return;
     if (!settings_.value("trustedCodeAccepted", false).toBool()) {
         if (QMessageBox::warning(

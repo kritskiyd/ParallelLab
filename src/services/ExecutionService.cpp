@@ -43,8 +43,8 @@ bool ExecutionService::start(const Experiment &e, const RunConfiguration &c,
             QStringLiteral("Выполнение экспериментов в Docker ещё не реализовано. Используйте Native."));
     if (!toolchain.available)
         return fail(QStringLiteral("Сначала проверьте компилятор в разделе «Окружение»."));
-    if (c.size < 1 || c.size > 4096 || c.repetitions < 1 || c.repetitions > 30 || c.timeoutMs < 100 ||
-        c.timeoutMs > 300000 || c.arguments.join(' ').size() > 8192)
+    if (!c.hasValidSize() || !c.hasValidRepetitions() || c.timeoutMs < 100 || c.timeoutMs > 300000 ||
+        c.arguments.join(' ').size() > 8192)
         return fail(QStringLiteral("Параметры запуска вне допустимого диапазона."));
     const auto selected =
         implementationId.isEmpty()

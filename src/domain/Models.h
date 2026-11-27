@@ -28,11 +28,15 @@ struct Experiment {
     int formatVersion = 1;
 };
 struct RunConfiguration {
+    static constexpr int maxSize = 4096;
+    static constexpr int maxRepetitions = 30;
     ExecutionEnvironment environment = ExecutionEnvironment::Native;
     int size = 100;
     int repetitions = 1;
     int timeoutMs = 10000;
     QStringList arguments;
+    bool hasValidSize() const { return size >= 1 && size <= maxSize; }
+    bool hasValidRepetitions() const { return repetitions >= 1 && repetitions <= maxRepetitions; }
     QJsonObject toJson() const;
 };
 struct SystemSnapshot {
