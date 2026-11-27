@@ -71,9 +71,9 @@ std::optional<PreparedExperiment> prepareExperiment(const QString &path, QString
     const int version = versionValue.toInt();
     if (!versionValue.isDouble() || versionValue.toDouble() != version)
         return invalidField(QStringLiteral("formatVersion"));
-    if (version != 1)
+    if (version != 1 && version != 2)
         return fail(
-            QStringLiteral("Версия формата %1 не поддерживается. Поддерживается версия 1.").arg(version));
+            QStringLiteral("Версия формата %1 не поддерживается. Поддерживаются версии 1 и 2.").arg(version));
 
     PreparedExperiment prepared;
     auto &experiment = prepared.experiment;
@@ -100,46 +100,59 @@ std::optional<PreparedExperiment> prepareExperiment(const QString &path, QString
         return invalidField(QStringLiteral("updatedAt"));
 
     const auto implementations = object.value("implementations").toArray();
-    if (implementations.size() != 1 || !implementations.first().isObject())
+    if (implementations.isEmpty() || implementations.size() > (version == 1 ? 1 : 4))
         return invalidField(QStringLiteral("implementations"));
-    const auto item = implementations.first().toObject();
-    Implementation implementation;
-    implementation.id = item.value("id").toString();
-    if (QUuid(implementation.id).isNull())
-        return invalidField(QStringLiteral("implementations[0].id"));
-    if (item.value("technology").toInt(-1) != static_cast<int>(Technology::Sequential))
-        return fail(
-            QStringLiteral("Поле «implementations[0].technology» должно быть числом 0 (Sequential C++)."));
-    const auto files = item.value("sourceFiles").toArray();
-    if (files.isEmpty() || files.size() > 64)
-        return invalidField(QStringLiteral("implementations[0].sourceFiles"));
-
     QSet<QString> canonicalPaths;
-    QCryptographicHash hash(QCryptographicHash::Sha256);
-    for (const auto &file : files) {
-        if (!file.isString() || file.toString().isEmpty())
-            return invalidField(QStringLiteral("implementations[0].sourceFiles"));
-        const QString relative = file.toString();
-        const QString sourcePath = ExperimentService::checkedSourcePath(experiment, relative);
-        if (sourcePath.isEmpty())
-            return fail(
-                QStringLiteral("Исходный файл отсутствует или находится вне эксперимента: %1").arg(relative));
-        if (canonicalPaths.contains(sourcePath))
-            return fail(QStringLiteral("Исходный файл указан дважды: %1").arg(relative));
-        const auto source = readFile(sourcePath, sourceLimit, &readError);
-        if (!source)
-            return fail(
-                QStringLiteral("Не удалось прочитать исходный файл «%1»: %2").arg(relative, readError));
-        if (!source->isValidUtf8())
-            return fail(QStringLiteral("Исходный файл «%1» должен быть в кодировке UTF-8.").arg(relative));
-        if (implementation.sourceFiles.isEmpty())
-            prepared.firstSourceText = QString::fromUtf8(*source);
-        canonicalPaths.insert(sourcePath);
-        implementation.sourceFiles.append(relative);
-        hash.addData(*source);
+    QSet<int> technologies;
+    QSet<QUuid> ids;
+    for (qsizetype index = 0; index < implementations.size(); ++index) {
+        const auto field = QStringLiteral("implementations[%1]").arg(index);
+        if (!implementations[index].isObject())
+            return invalidField(field);
+        const auto item = implementations[index].toObject();
+        Implementation implementation;
+        implementation.id = item.value("id").toString();
+        const QUuid id(implementation.id);
+        if (id.isNull() || ids.contains(id))
+            return invalidField(field + ".id");
+        ids.insert(id);
+        const int technology = item.value("technology").toInt(-1);
+        const int lastTechnology = version == 1 ? 0 : static_cast<int>(Technology::CudaTranslator);
+        if (technology < 0 || technology > lastTechnology || technologies.contains(technology))
+            return invalidField(field + ".technology");
+        technologies.insert(technology);
+        implementation.technology = static_cast<Technology>(technology);
+        const auto files = item.value("sourceFiles").toArray();
+        if (files.isEmpty() || files.size() > 64)
+            return invalidField(field + ".sourceFiles");
+
+        QCryptographicHash hash(QCryptographicHash::Sha256);
+        for (const auto &file : files) {
+            if (!file.isString() || file.toString().isEmpty())
+                return invalidField(field + ".sourceFiles");
+            const QString relative = file.toString();
+            const QString sourcePath = ExperimentService::checkedSourcePath(experiment, relative);
+            if (sourcePath.isEmpty() || sourcePath == manifest.canonicalFilePath())
+                return fail(QStringLiteral("Исходный файл отсутствует или находится вне эксперимента: %1")
+                                .arg(relative));
+            if (canonicalPaths.contains(sourcePath))
+                return fail(QStringLiteral("Исходный файл указан дважды: %1").arg(relative));
+            const auto source = readFile(sourcePath, sourceLimit, &readError);
+            if (!source)
+                return fail(
+                    QStringLiteral("Не удалось прочитать исходный файл «%1»: %2").arg(relative, readError));
+            if (!source->isValidUtf8())
+                return fail(
+                    QStringLiteral("Исходный файл «%1» должен быть в кодировке UTF-8.").arg(relative));
+            if (index == 0 && implementation.sourceFiles.isEmpty())
+                prepared.firstSourceText = QString::fromUtf8(*source);
+            canonicalPaths.insert(sourcePath);
+            implementation.sourceFiles.append(relative);
+            hash.addData(*source);
+        }
+        prepared.sourceHashes.insert(implementation.id, hash.result().toHex());
+        experiment.implementations.append(std::move(implementation));
     }
-    prepared.sourceHashes.insert(implementation.id, hash.result().toHex());
-    experiment.implementations.append(std::move(implementation));
     return prepared;
 }
 
@@ -283,9 +296,27 @@ bool ExperimentService::saveSource(const QString &relative, const QString &text,
         return false;
     }
     const QString path = checkedSourcePath(*current_, relative);
-    if (path.isEmpty()) {
+    const QString metadataPath = QDir(current_->directory).filePath("experiment.json");
+    if (path.isEmpty() || path == QFileInfo(metadataPath).canonicalFilePath()) {
         if (error)
             *error = QStringLiteral("Недопустимый путь исходника.");
+        return false;
+    }
+    bool listed = false;
+    for (const auto &implementation : current_->implementations) {
+        listed |= implementation.sourceFiles.contains(relative);
+        for (const auto &other : implementation.sourceFiles) {
+            if (other != relative && checkedSourcePath(*current_, other) == path) {
+                if (error)
+                    *error = QStringLiteral(
+                        "Несколько исходников указывают на этот файл. Откройте эксперимент заново.");
+                return false;
+            }
+        }
+    }
+    if (!listed) {
+        if (error)
+            *error = QStringLiteral("Исходник не указан в манифесте эксперимента.");
         return false;
     }
     const auto bytes = text.toUtf8();
@@ -296,7 +327,7 @@ bool ExperimentService::saveSource(const QString &relative, const QString &text,
     }
     Experiment updated = *current_;
     updated.updatedAt = QDateTime::currentDateTimeUtc();
-    QFile metadata(QDir(updated.directory).filePath("experiment.json"));
+    QFile metadata(metadataPath);
     if (!metadata.open(QIODevice::ReadOnly) || metadata.size() > manifestLimit) {
         if (error)
             *error = QStringLiteral("Метаданные недоступны. Исходник не изменён.");
@@ -306,7 +337,8 @@ bool ExperimentService::saveSource(const QString &relative, const QString &text,
     const auto document = QJsonDocument::fromJson(metadata.readAll(), &parse);
     metadata.close();
     if (parse.error != QJsonParseError::NoError || !document.isObject() ||
-        document.object()["id"].toString() != updated.id) {
+        document.object()["id"].toString() != updated.id ||
+        document.object()["formatVersion"].toInt() != updated.formatVersion) {
         if (error)
             *error = QStringLiteral("Метаданные изменены или повреждены. Откройте эксперимент заново.");
         return false;

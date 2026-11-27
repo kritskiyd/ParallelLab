@@ -238,7 +238,7 @@ class ParallelLabTests : public QObject {
         QVERIFY(manifest.open(QIODevice::ReadOnly));
         auto metadata = QJsonDocument::fromJson(manifest.readAll()).object();
         manifest.close();
-        metadata["formatVersion"] = 2;
+        metadata["formatVersion"] = 3;
         QVERIFY(manifest.open(QIODevice::WriteOnly | QIODevice::Truncate));
         const auto bytes = QJsonDocument(metadata).toJson();
         QCOMPARE(manifest.write(bytes), bytes.size());
@@ -300,7 +300,7 @@ class ParallelLabTests : public QObject {
         add("version-missing", "formatVersion", missing, "formatVersion");
         add("version-string", "formatVersion", "1", "formatVersion");
         add("version-fraction", "formatVersion", 1.5, "formatVersion");
-        add("version-unsupported", "formatVersion", 2, "Версия формата 2");
+        add("version-unsupported", "formatVersion", 3, "Версия формата 3");
         add("id-missing", "id", missing, "id");
         add("id-invalid-uuid", "id", "invalid", "id");
         add("name-missing", "name", missing, "name");
@@ -822,6 +822,142 @@ class ParallelLabTests : public QObject {
         QVERIFY(file.open(QIODevice::ReadOnly));
         QCOMPARE(file.readAll(), mode == "save" ? draft.toUtf8() : beforeClose);
     }
+    void workspaceSwitchesImplementations() {
+        const QDir root(fixture_->temp.path());
+        QJsonArray implementations;
+        const QStringList directories{"sequential", "openmp", "mpi", "cuda"};
+        for (int technology = 0; technology < directories.size(); ++technology) {
+            const auto directory = directories[technology];
+            const auto relative = directory + (technology == 3 ? "/main.cu" : "/main.cpp");
+            QVERIFY(root.mkpath(directory));
+            QVERIFY(writeBytes(root.filePath(relative), QString("// %1\n").arg(directory).toUtf8()));
+            implementations.append(QJsonObject{
+                {"id", newId()}, {"technology", technology}, {"sourceFiles", QJsonArray{relative}}});
+        }
+        auto manifest = candidateManifest();
+        manifest["formatVersion"] = 2;
+        manifest["implementations"] = implementations;
+        const auto path = root.filePath("experiment.json");
+        QVERIFY(writeBytes(path, QJsonDocument(manifest).toJson()));
+        QVERIFY2(fixture_->service->open(path, &fixture_->error), qPrintable(fixture_->error));
+        QCOMPARE(fixture_->service->list().first().formatVersion, 2);
+
+        ExperimentWindow ui(*fixture_);
+        ui.window.show();
+        ui.window.setPage(2);
+        auto *tabs = ui.window.findChild<QTabWidget *>("editorTabs");
+        auto *tree = ui.window.findChild<QTreeWidget *>("fileTree");
+        auto *selector = ui.window.findChild<QComboBox *>("implementationSelector");
+        QCOMPARE(selector->currentIndex(), 0);
+        const auto editor = [&] { return qobject_cast<CodeEditor *>(tabs->currentWidget()); };
+        QVERIFY(editor());
+        editor()->appendPlainText("// sequential draft");
+        const auto sequentialDraft = editor()->toPlainText();
+        QMessageBox::StandardButton reply = QMessageBox::Cancel;
+        int prompts = 0;
+        QTimer answer;
+        connect(&answer, &QTimer::timeout, &answer, [&] {
+            if (auto *message = qobject_cast<QMessageBox *>(QApplication::activeModalWidget())) {
+                ++prompts;
+                if (auto *button = message->button(reply))
+                    button->click();
+                else
+                    message->reject();
+            }
+        });
+        answer.start(5);
+        QTest::keyClick(selector, Qt::Key_Down);
+        QCOMPARE(prompts, 1);
+        QCOMPARE(selector->currentIndex(), 0);
+        QCOMPARE(editor()->toPlainText(), sequentialDraft);
+        QVERIFY(editor()->document()->isModified());
+
+        reply = QMessageBox::Save;
+        QString openmpDraft;
+        for (int index = 1; index < directories.size(); ++index) {
+            QTest::keyClick(selector, Qt::Key_Down);
+            QCOMPARE(selector->currentIndex(), index);
+            QCOMPARE(tree->topLevelItemCount(), 1);
+            QCOMPARE(tree->topLevelItem(0)->text(0), technologyName(static_cast<Technology>(index)));
+            QCOMPARE(tabs->count(), 1);
+            QVERIFY(editor());
+            QCOMPARE(editor()->toPlainText(), QString("// %1\n").arg(directories[index]));
+            if (index == 1) {
+                editor()->appendPlainText("// OpenMP draft");
+                openmpDraft = editor()->toPlainText();
+            }
+        }
+        QCOMPARE(prompts, 3);
+        QTest::keyClick(selector, Qt::Key_Home);
+        QCOMPARE(editor()->toPlainText(), sequentialDraft);
+        QCOMPARE(fixture_->service->readSource("openmp/main.cpp", &fixture_->error), openmpDraft);
+        QCOMPARE(fixture_->service->readSource("mpi/main.cpp", &fixture_->error), QString("// mpi\n"));
+        QCOMPARE(fixture_->service->readSource("cuda/main.cu", &fixture_->error), QString("// cuda\n"));
+
+        fixture_->service->closeCurrent();
+        QVERIFY2(fixture_->service->open(path, &fixture_->error), qPrintable(fixture_->error));
+        QCOMPARE(fixture_->service->current()->implementations.size(), 4);
+        QCOMPARE(fixture_->service->current()->implementations.at(1).id,
+                 implementations.at(1).toObject().value("id").toString());
+        QSqlQuery query(fixture_->db.database());
+        QVERIFY(query.exec("SELECT COUNT(*) FROM implementations"));
+        QVERIFY(query.next());
+        QCOMPARE(query.value(0).toInt(), 4);
+    }
+    void workspaceShowsMissingImplementationInV1() {
+        QVERIFY(fixture_->create());
+        ExperimentWindow ui(*fixture_);
+        ui.window.show();
+        ui.window.setPage(2);
+        auto *selector = ui.window.findChild<QComboBox *>("implementationSelector");
+        auto *tabs = ui.window.findChild<QTabWidget *>("editorTabs");
+        auto *tree = ui.window.findChild<QTreeWidget *>("fileTree");
+        QTest::keyClick(selector, Qt::Key_Down);
+        QCOMPARE(selector->currentIndex(), int(Technology::OpenMP));
+        QCOMPARE(tabs->count(), 0);
+        QVERIFY(tree->topLevelItem(0)->text(0).contains(QStringLiteral("отсутствует")));
+        QVERIFY(!ui.window.findChild<QPushButton *>("runButton")->isEnabled());
+        QTest::keyClick(selector, Qt::Key_Home);
+        QCOMPARE(tabs->count(), 1);
+        QCOMPARE(fixture_->service->current()->formatVersion, 1);
+    }
+    void rejectInvalidV2Implementation_data() {
+        QTest::addColumn<QString>("problem");
+        for (const auto *problem : {"technology", "id", "duplicate-path", "missing-file", "native-cuda"})
+            QTest::newRow(problem) << QString::fromLatin1(problem);
+    }
+    void rejectInvalidV2Implementation() {
+        QFETCH(QString, problem);
+        QVERIFY(fixture_->create());
+        const auto original = fixture_->service->current()->id;
+        const auto before = catalogChanges(*fixture_);
+        const QDir root(fixture_->temp.path());
+        QVERIFY(writeBytes(root.filePath("main.cpp"), "// first\n"));
+        QVERIFY(writeBytes(root.filePath("omp.cpp"), "// second\n"));
+        auto manifest = candidateManifest();
+        manifest["formatVersion"] = 2;
+        auto implementations = manifest["implementations"].toArray();
+        const auto first = implementations.first().toObject();
+        QJsonObject second{{"id", newId()}, {"technology", 1}, {"sourceFiles", QJsonArray{"omp.cpp"}}};
+        if (problem == "technology")
+            second["technology"] = 0;
+        else if (problem == "id")
+            second["id"] = first.value("id").toString().toUpper();
+        else if (problem == "duplicate-path")
+            second["sourceFiles"] = QJsonArray{"./main.cpp"};
+        else if (problem == "missing-file")
+            second["sourceFiles"] = QJsonArray{"missing.cpp"};
+        else
+            second["technology"] = static_cast<int>(Technology::CudaNative);
+        implementations.append(second);
+        manifest["implementations"] = implementations;
+        const auto path = root.filePath("experiment.json");
+        QVERIFY(writeBytes(path, QJsonDocument(manifest).toJson()));
+        QVERIFY(!fixture_->service->open(path, &fixture_->error));
+        QVERIFY(!fixture_->error.isEmpty());
+        QCOMPARE(fixture_->service->current()->id, original);
+        QCOMPARE(catalogChanges(*fixture_), before);
+    }
     void workspaceNavigationKeepsExperiment() {
         const QString sameName = QStringLiteral("Матрицы");
         QVERIFY(fixture_->create());
@@ -1095,7 +1231,7 @@ class ParallelLabTests : public QObject {
             QVERIFY(writeBytes(QDir(directory).filePath("main.cpp"), source));
         auto manifest = candidateManifest();
         if (scenario == "version")
-            manifest["formatVersion"] = 2;
+            manifest["formatVersion"] = 3;
         QVERIFY(writeBytes(path,
                            scenario == "broken" ? QByteArray("{broken") : QJsonDocument(manifest).toJson()));
 
@@ -1140,7 +1276,7 @@ class ParallelLabTests : public QObject {
         if (scenario == "broken")
             QVERIFY(message.contains(QStringLiteral("Некорректный JSON")));
         if (scenario == "version")
-            QVERIFY(message.contains(QStringLiteral("Версия формата 2")));
+            QVERIFY(message.contains(QStringLiteral("Версия формата 3")));
         if (scenario == "removed")
             QVERIFY(message.contains(QStringLiteral("не найден")));
         if (scenario == "source")
@@ -1275,7 +1411,7 @@ class ParallelLabTests : public QObject {
         auto *open = empty->findChild<QPushButton *>("openFromEmptyWorkspaceButton");
         if (variant != "valid") {
             auto incompatible = manifest;
-            incompatible["formatVersion"] = 2;
+            incompatible["formatVersion"] = 3;
             QVERIFY(writeBytes(path, variant == "malformed" ? QByteArray("{broken")
                                                             : QJsonDocument(incompatible).toJson()));
             const auto rejected = exerciseFileDialog(open, {});
@@ -1283,7 +1419,7 @@ class ParallelLabTests : public QObject {
             QCOMPARE(rejected.messages.size(), 1);
             QVERIFY(rejected.messages.first().contains(variant == "malformed"
                                                            ? QStringLiteral("Некорректный JSON")
-                                                           : QStringLiteral("Версия формата 2")));
+                                                           : QStringLiteral("Версия формата 3")));
             QVERIFY(!fixture_->service->current() && empty->isVisible());
             QCOMPARE(changed.size(), 1);
             QCOMPARE(list->rowCount(), 1);

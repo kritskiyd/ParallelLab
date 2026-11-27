@@ -29,7 +29,8 @@ void ExecutionService::setState(ExecutionState state) {
     emit stateChanged(state);
 }
 bool ExecutionService::start(const Experiment &e, const RunConfiguration &c,
-                             const ToolchainConfiguration &toolchain, QString *error) {
+                             const ToolchainConfiguration &toolchain, QString *error,
+                             const QString &implementationId) {
     auto fail = [&](const QString &message) {
         if (error)
             *error = message;
@@ -45,13 +46,18 @@ bool ExecutionService::start(const Experiment &e, const RunConfiguration &c,
     if (c.size < 1 || c.size > 4096 || c.repetitions < 1 || c.repetitions > 30 || c.timeoutMs < 100 ||
         c.timeoutMs > 300000 || c.arguments.join(' ').size() > 8192)
         return fail(QStringLiteral("Параметры запуска вне допустимого диапазона."));
-    if (e.implementations.isEmpty() || e.implementations[0].technology != backend_->technology())
+    const auto selected =
+        implementationId.isEmpty()
+            ? e.implementations.cbegin()
+            : std::find_if(e.implementations.cbegin(), e.implementations.cend(),
+                           [&](const Implementation &i) { return i.id == implementationId; });
+    if (selected == e.implementations.cend() || selected->technology != backend_->technology())
         return fail(QStringLiteral("Реализация не поддерживается."));
     result_ = {};
     result_.id = newId();
     result_.experimentId = e.id;
     result_.experimentName = e.name;
-    result_.implementationId = e.implementations[0].id;
+    result_.implementationId = selected->id;
     result_.configuration = c;
     result_.snapshot = captureSystem();
     result_.createdAt = QDateTime::currentDateTimeUtc();
@@ -64,7 +70,7 @@ bool ExecutionService::start(const Experiment &e, const RunConfiguration &c,
         return fail(QStringLiteral("Не удалось создать каталог запуска."));
     QCryptographicHash hash(QCryptographicHash::Sha256);
     QStringList sources;
-    for (const auto &relative : e.implementations[0].sourceFiles) {
+    for (const auto &relative : selected->sourceFiles) {
         const QString path = ExperimentService::checkedSourcePath(e, relative);
         QFile f(path);
         if (path.isEmpty() || !f.open(QIODevice::ReadOnly) || f.size() > 4 * 1024 * 1024)

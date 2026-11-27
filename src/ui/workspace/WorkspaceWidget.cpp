@@ -89,11 +89,25 @@ WorkspaceWidget::WorkspaceWidget(ExperimentService &experiments, QWidget *parent
     layout->addLayout(toolbar);
     auto *vertical = new QSplitter(Qt::Vertical);
     auto *horizontal = new QSplitter(Qt::Horizontal);
+    auto *sources = new QWidget;
+    sources->setMinimumWidth(150);
+    sources->setMaximumWidth(320);
+    auto *sourceLayout = new QVBoxLayout(sources);
+    sourceLayout->setContentsMargins(0, 0, 0, 0);
+    technologies_ = new QComboBox;
+    technologies_->setObjectName("implementationSelector");
+    technologies_->setAccessibleName(QStringLiteral("Реализация эксперимента"));
+    for (auto technology :
+         {Technology::Sequential, Technology::OpenMP, Technology::MPI, Technology::CudaTranslator})
+        technologies_->addItem(technologyName(technology), static_cast<int>(technology));
+    sourceLayout->addWidget(technologies_);
     files_ = new QTreeWidget;
     files_->setHeaderLabel(QStringLiteral("Файлы эксперимента"));
-    files_->setMinimumWidth(150);
-    files_->setMaximumWidth(320);
     files_->setObjectName("fileTree");
+    sourceLayout->addWidget(files_, 1);
+    connect(technologies_, &QComboBox::activated, this, [this](int index) {
+        selectImplementation(static_cast<Technology>(technologies_->itemData(index).toInt()));
+    });
     editors_ = new QTabWidget;
     editors_->setObjectName("editorTabs");
     editors_->setDocumentMode(true);
@@ -160,7 +174,7 @@ WorkspaceWidget::WorkspaceWidget(ExperimentService &experiments, QWidget *parent
     measurement->setWordWrap(true);
     right->addWidget(measurement);
     right->addStretch();
-    horizontal->addWidget(files_);
+    horizontal->addWidget(sources);
     horizontal->addWidget(editors_);
     horizontal->addWidget(settings);
     horizontal->setStretchFactor(1, 1);
@@ -231,6 +245,55 @@ void WorkspaceWidget::openFile(const QString &relative, const std::optional<QStr
 void WorkspaceWidget::refresh(const std::optional<QString> &firstSourceText) {
     const auto &current = experiments_.current();
     switchExperiment(current ? current->id : QString{});
+    content_->setCurrentWidget(current ? editorPage_ : emptyPage_);
+    if (current) {
+        title_->setText(current->name);
+        title_->setToolTip(current->name);
+        technology_ = current->implementations.first().technology;
+        technologies_->setCurrentIndex(technologies_->findData(static_cast<int>(technology_)));
+    }
+    showImplementation(firstSourceText);
+}
+const Implementation *WorkspaceWidget::selectedImplementation() const {
+    const auto &current = experiments_.current();
+    if (current)
+        for (const auto &implementation : current->implementations)
+            if (implementation.technology == technology_)
+                return &implementation;
+    return nullptr;
+}
+bool WorkspaceWidget::canRunSelectedImplementation() const {
+    return technology_ == Technology::Sequential && selectedImplementation();
+}
+void WorkspaceWidget::selectImplementation(Technology technology) {
+    if (technology == technology_)
+        return;
+    const int previousIndex = technologies_->findData(static_cast<int>(technology_));
+    if (!confirmLeave()) {
+        technologies_->setCurrentIndex(previousIndex);
+        return;
+    }
+    std::optional<QString> firstSourceText;
+    for (const auto &implementation : experiments_.current()->implementations) {
+        if (implementation.technology != technology)
+            continue;
+        QString error;
+        firstSourceText = experiments_.readSource(implementation.sourceFiles.first(), &error);
+        if (!error.isEmpty()) {
+            technologies_->setCurrentIndex(previousIndex);
+            QMessageBox::warning(this, QStringLiteral("Открытие реализации"), error);
+            return;
+        }
+        break;
+    }
+    technology_ = technology;
+    clearOutput();
+    consoleTabs_->setCurrentIndex(0);
+    shownState_ = ExecutionState::Idle;
+    showImplementation(firstSourceText);
+    emit dirtyChanged();
+}
+void WorkspaceWidget::showImplementation(const std::optional<QString> &firstSourceText) {
     while (editors_->count()) {
         auto *editor = qobject_cast<CodeEditor *>(editors_->widget(0));
         editors_->removeTab(0);
@@ -238,22 +301,22 @@ void WorkspaceWidget::refresh(const std::optional<QString> &firstSourceText) {
         editor->deleteLater();
     }
     files_->clear();
-    content_->setCurrentWidget(current ? editorPage_ : emptyPage_);
-    if (!current)
+    if (!experiments_.current())
         return;
-    const auto &e = *current;
-    title_->setText(e.name);
-    title_->setToolTip(e.name);
-    for (const auto &implementation : e.implementations) {
-        auto *group = new QTreeWidgetItem(files_, {technologyName(implementation.technology)});
-        for (const auto &relative : implementation.sourceFiles) {
-            auto *item = new QTreeWidgetItem(group, {QFileInfo(relative).fileName()});
-            item->setData(0, Qt::UserRole, relative);
-            item->setToolTip(0, relative);
-        }
+    const auto *implementation = selectedImplementation();
+    if (!implementation) {
+        auto *missing = new QTreeWidgetItem(files_, {QStringLiteral("Реализация отсутствует")});
+        missing->setFlags(Qt::ItemIsEnabled);
+        return;
     }
-    files_->expandAll();
-    openFile(e.implementations[0].sourceFiles[0], firstSourceText);
+    auto *group = new QTreeWidgetItem(files_, {technologyName(technology_)});
+    for (const auto &relative : implementation->sourceFiles) {
+        auto *item = new QTreeWidgetItem(group, {QFileInfo(relative).fileName()});
+        item->setData(0, Qt::UserRole, relative);
+        item->setToolTip(0, relative);
+    }
+    group->setExpanded(true);
+    openFile(implementation->sourceFiles.first(), firstSourceText);
 }
 void WorkspaceWidget::switchExperiment(const QString &id) {
     if (experimentId_ == id)
@@ -340,13 +403,19 @@ void WorkspaceWidget::appendOutput(const QString &text, int channel) {
 }
 void WorkspaceWidget::setExecutionState(ExecutionState state, bool available) {
     const bool busy = state == ExecutionState::Compiling || state == ExecutionState::Running;
-    run_->setEnabled(!busy && available && experiments_.current().has_value());
+    run_->setEnabled(!busy && available && canRunSelectedImplementation());
     stop_->setEnabled(busy);
+    technologies_->setEnabled(!busy);
     size_->setEnabled(!busy);
     repeats_->setEnabled(!busy);
     timeout_->setEnabled(!busy);
     arguments_->setEnabled(!busy);
-    status_->setText(stateName(state) + QStringLiteral("  |  UTF-8  |  C++20  |  Sequential C++"));
+    const QString implementation = technologyName(technology_);
+    status_->setText(stateName(state) + QStringLiteral("  |  UTF-8  |  ") + implementation);
+    run_->setToolTip(!selectedImplementation() ? QStringLiteral("Реализация отсутствует")
+                     : !canRunSelectedImplementation()
+                         ? QStringLiteral("Запуск этой технологии пока недоступен")
+                         : QString{});
     if (shownState_ == state)
         return;
     if (state == ExecutionState::Compiling) {

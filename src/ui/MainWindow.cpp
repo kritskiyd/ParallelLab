@@ -547,7 +547,7 @@ void MainWindow::openExperiment(const QString &path) {
     setPage(2);
 }
 void MainWindow::run() {
-    if (!experiments_.current() || !workspace_->saveAll())
+    if (!workspace_->canRunSelectedImplementation() || !workspace_->saveAll())
         return;
     if (!settings_.value("trustedCodeAccepted", false).toBool()) {
         if (QMessageBox::warning(
@@ -561,7 +561,7 @@ void MainWindow::run() {
     }
     QString error;
     if (!execution_.start(*experiments_.current(), workspace_->configuration(), environment_.toolchain(),
-                          &error))
+                          &error, workspace_->selectedImplementation()->id))
         QMessageBox::warning(this, QStringLiteral("Запуск"), error);
 }
 void MainWindow::setPage(int index) {

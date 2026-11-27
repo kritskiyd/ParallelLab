@@ -12,7 +12,7 @@ class ExecutionService : public QObject {
     ExecutionService(RunRepository &repository, QString runDirectory,
                      std::unique_ptr<IExecutionBackend> backend, QObject *parent = nullptr);
     bool start(const Experiment &experiment, const RunConfiguration &configuration,
-               const ToolchainConfiguration &toolchain, QString *error);
+               const ToolchainConfiguration &toolchain, QString *error, const QString &implementationId = {});
     bool busy() const { return state_ == ExecutionState::Compiling || state_ == ExecutionState::Running; }
     ExecutionState state() const { return state_; }
     void cancel();

@@ -21,7 +21,7 @@ bool ExperimentRepository::upsert(const Experiment &e, QString *error,
     QSqlQuery q(database_);
     q.prepare("INSERT INTO experiments VALUES(?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET "
               "name=excluded.name,description=excluded.description,directory_path=excluded.directory_path,"
-              "updated_at=excluded.updated_at");
+              "updated_at=excluded.updated_at,format_version=excluded.format_version");
     for (const QVariant &v :
          QVariantList{e.id, e.name, e.description, e.directory, e.createdAt.toString(Qt::ISODateWithMs),
                       e.updatedAt.toString(Qt::ISODateWithMs), e.formatVersion})
@@ -41,7 +41,8 @@ bool ExperimentRepository::upsert(const Experiment &e, QString *error,
         }
         q.prepare("INSERT INTO implementations VALUES(?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET "
                   "source_path=excluded.source_path,source_hash=excluded.source_hash,updated_at=excluded."
-                  "updated_at WHERE implementations.experiment_id=excluded.experiment_id");
+                  "updated_at WHERE implementations.experiment_id=excluded.experiment_id "
+                  "AND implementations.technology=excluded.technology");
         for (const QVariant &v :
              QVariantList{i.id, e.id, int(i.technology), i.sourceFiles.join('\n'),
                           QString::fromLatin1(sourceHash), e.updatedAt.toString(Qt::ISODateWithMs)})
@@ -49,7 +50,8 @@ bool ExperimentRepository::upsert(const Experiment &e, QString *error,
         if (!q.exec())
             return fail(q.lastError().text());
         if (q.numRowsAffected() == 0)
-            return fail(QStringLiteral("Идентификатор реализации уже принадлежит другому эксперименту: %1")
+            return fail(QStringLiteral("Идентификатор реализации уже принадлежит другому эксперименту "
+                                       "или другой технологии: %1")
                             .arg(i.id));
     }
     if (!database_.commit())

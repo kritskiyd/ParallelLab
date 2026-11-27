@@ -4,6 +4,7 @@
 #include <QHash>
 #include <QWidget>
 class QTabWidget;
+class QComboBox;
 class QTreeWidget;
 class QSpinBox;
 class QLineEdit;
@@ -20,6 +21,8 @@ class WorkspaceWidget : public QWidget {
     bool hasChanges() const;
     ExecutionState executionState() const { return shownState_; }
     RunConfiguration configuration() const;
+    const Implementation *selectedImplementation() const;
+    bool canRunSelectedImplementation() const;
     void appendOutput(const QString &text, int channel);
     void setExecutionState(ExecutionState state, bool available);
     void showResult(const RunResult &result);
@@ -39,15 +42,19 @@ class WorkspaceWidget : public QWidget {
     };
 
     void openFile(const QString &relative, const std::optional<QString> &preparedText = std::nullopt);
+    void selectImplementation(Technology technology);
+    void showImplementation(const std::optional<QString> &firstSourceText);
     bool saveEditor(CodeEditor &editor);
     void clearOutput();
     void switchExperiment(const QString &id);
     ExperimentService &experiments_;
     QString experimentId_;
+    Technology technology_ = Technology::Sequential;
     QHash<QString, RunDraft> runDrafts_;
     QStackedWidget *content_;
     QWidget *emptyPage_, *editorPage_;
     QTabWidget *editors_;
+    QComboBox *technologies_;
     QTreeWidget *files_;
     QTabWidget *consoleTabs_;
     QVector<QPlainTextEdit *> consoles_;
