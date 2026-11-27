@@ -4,9 +4,11 @@ HEADERS += $$PWD/domain/Models.h \
     $$PWD/services/ExperimentService.h $$PWD/services/ExecutionService.h $$PWD/services/EnvironmentService.h \
     $$PWD/execution/ProcessRunner.h $$PWD/execution/CompilerDetector.h \
     $$PWD/execution/IExecutionBackend.h $$PWD/execution/backends/SequentialBackend.h \
+    $$PWD/execution/backends/OpenMpBackend.h \
     $$PWD/platform/PlatformService.h $$PWD/services/RunHistoryService.h
 SOURCES += $$PWD/domain/Models.cpp \
     $$PWD/storage/DatabaseManager.cpp $$PWD/storage/ExperimentRepository.cpp $$PWD/storage/RunRepository.cpp \
     $$PWD/services/ExperimentService.cpp $$PWD/services/ExecutionService.cpp $$PWD/services/EnvironmentService.cpp \
     $$PWD/execution/ProcessRunner.cpp $$PWD/execution/CompilerDetector.cpp \
-    $$PWD/execution/backends/SequentialBackend.cpp $$PWD/platform/PlatformService.cpp
+    $$PWD/execution/backends/SequentialBackend.cpp $$PWD/execution/backends/OpenMpBackend.cpp \
+    $$PWD/platform/PlatformService.cpp

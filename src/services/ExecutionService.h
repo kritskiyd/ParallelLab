@@ -4,6 +4,7 @@
 #include "execution/ProcessRunner.h"
 #include "storage/RunRepository.h"
 #include <QStringConverter>
+#include <map>
 #include <memory>
 namespace pl {
 class ExecutionService : public QObject {
@@ -11,6 +12,8 @@ class ExecutionService : public QObject {
   public:
     ExecutionService(RunRepository &repository, QString runDirectory,
                      std::unique_ptr<IExecutionBackend> backend, QObject *parent = nullptr);
+    void addBackend(std::unique_ptr<IExecutionBackend> backend);
+    bool canExecute(Technology technology, const ToolchainConfiguration &toolchain) const;
     bool start(const Experiment &experiment, const RunConfiguration &configuration,
                const ToolchainConfiguration &toolchain, QString *error, const QString &implementationId = {});
     bool busy() const { return state_ == ExecutionState::Compiling || state_ == ExecutionState::Running; }
@@ -30,7 +33,8 @@ class ExecutionService : public QObject {
     void launch(const ProcessCommand &command, int timeoutMs);
     RunRepository &repository_;
     QString runDirectory_;
-    std::unique_ptr<IExecutionBackend> backend_;
+    std::map<Technology, std::unique_ptr<IExecutionBackend>> backends_;
+    const IExecutionBackend *activeBackend_ = nullptr;
     ProcessRunner runner_;
     QTimer nextRun_;
     QStringDecoder stdoutDecoder_{QStringDecoder::Utf8};

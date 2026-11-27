@@ -1,0 +1,12 @@
+#pragma once
+#include "SequentialBackend.h"
+
+namespace pl {
+class OpenMpBackend : public SequentialBackend {
+  public:
+    Technology technology() const override { return Technology::OpenMP; }
+    bool toolchainAvailable(const ToolchainConfiguration &toolchain) const override;
+    QStringList compilerFlags() const override;
+    ProcessCommand runCommand(const QString &directory, const RunConfiguration &configuration) const override;
+};
+} // namespace pl

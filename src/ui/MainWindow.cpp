@@ -187,7 +187,7 @@ MainWindow::MainWindow(ExperimentService &experiments, EnvironmentService &envir
     connect(&environment_, &EnvironmentService::changed, this, &MainWindow::refreshEnvironment);
     connect(&execution_, &ExecutionService::output, workspace_, &WorkspaceWidget::appendOutput);
     connect(&execution_, &ExecutionService::stateChanged, this, [this](ExecutionState state) {
-        workspace_->setExecutionState(state, environment_.toolchain().available);
+        workspace_->setExecutionState(state, selectedImplementationAvailable());
         refreshContext();
     });
     connect(&execution_, &ExecutionService::finished, this, [this](const RunResult &r) {
@@ -300,18 +300,21 @@ QWidget *MainWindow::makeResults() {
             QStringLiteral("\nПараметры запуска"),
             QStringLiteral("Размер матрицы N: %1").arg(r.configuration.size),
             QStringLiteral("Повторы: %1").arg(r.configuration.repetitions),
-            QStringLiteral("Тайм-аут: %1 мс").arg(r.configuration.timeoutMs),
-            QStringLiteral("Аргументы: ") + r.configuration.arguments.join(" | "),
-            QStringLiteral("Код завершения: %1").arg(r.exitCode),
-            QStringLiteral("\nКомпилятор: ") + r.compilerName,
-            r.compilerVersion,
-            QStringLiteral("Флаги: ") + r.compilerFlags.join(' '),
-            QStringLiteral("SHA-256 исходников: ") + r.sourceHash,
-            QStringLiteral("\nВычислительная система"),
-            QStringLiteral("Процессор: ") + r.snapshot.cpuModel,
-            QStringLiteral("Логических ядер: %1").arg(r.snapshot.logicalCores),
-            QStringLiteral("ОС: ") + r.snapshot.osName + " | " + r.snapshot.architecture,
-            QStringLiteral("\nОтдельные повторы")};
+            QStringLiteral("Тайм-аут: %1 мс").arg(r.configuration.timeoutMs)};
+        if (r.configuration.openMpThreads)
+            lines.append(QStringLiteral("Потоки OpenMP: %1").arg(*r.configuration.openMpThreads));
+        if (r.configuration.mpiProcesses)
+            lines.append(QStringLiteral("Процессы MPI: %1").arg(*r.configuration.mpiProcesses));
+        lines.append(QStringList{QStringLiteral("Аргументы: ") + r.configuration.arguments.join(" | "),
+                                 QStringLiteral("Код завершения: %1").arg(r.exitCode),
+                                 QStringLiteral("\nКомпилятор: ") + r.compilerName, r.compilerVersion,
+                                 QStringLiteral("Флаги: ") + r.compilerFlags.join(' '),
+                                 QStringLiteral("SHA-256 исходников: ") + r.sourceHash,
+                                 QStringLiteral("\nВычислительная система"),
+                                 QStringLiteral("Процессор: ") + r.snapshot.cpuModel,
+                                 QStringLiteral("Логических ядер: %1").arg(r.snapshot.logicalCores),
+                                 QStringLiteral("ОС: ") + r.snapshot.osName + " | " + r.snapshot.architecture,
+                                 QStringLiteral("\nОтдельные повторы")});
         for (const auto &sample : r.samples) {
             QString duration = QStringLiteral("Нет измерения");
             if (sample.executionTimeMs)
@@ -409,7 +412,7 @@ void MainWindow::refreshContext() {
         context_->setText(QStringLiteral("Текущий эксперимент\nНе выбран"));
     }
     openCurrent_->setEnabled(current.has_value());
-    workspace_->setExecutionState(state, environment_.toolchain().available);
+    workspace_->setExecutionState(state, selectedImplementationAvailable());
 }
 void MainWindow::refreshExperimentSelector(const QVector<Experiment> &list) {
     selector_->clear();
@@ -449,10 +452,13 @@ void MainWindow::refresh() {
 }
 void MainWindow::refreshEnvironment() {
     const auto &c = environment_.toolchain();
-    availability_->setText((environment_.checking() ? QStringLiteral("Проверка окружения…")
-                            : c.available           ? QStringLiteral("Sequential C++: доступен")
-                                          : QStringLiteral("Sequential C++: компилятор не настроен")) +
-                           QStringLiteral("    |    OpenMP, MPI, CUDA: следующая итерация"));
+    availability_->setText(
+        environment_.checking()
+            ? QStringLiteral("Проверка окружения…")
+            : QStringLiteral("Sequential C++: %1    |    OpenMP: %2")
+                  .arg(c.available ? QStringLiteral("доступен") : QStringLiteral("проверьте окружение"),
+                       execution_.canExecute(Technology::OpenMP, c) ? QStringLiteral("доступен")
+                                                                    : QStringLiteral("проверьте окружение")));
     const auto toolText = [](const QString &name, bool available, const QString &path, const QString &version,
                              const QString &diagnostic) {
         QStringList lines{
@@ -572,9 +578,12 @@ void MainWindow::openExperiment(const QString &path) {
     }
     setPage(2);
 }
+bool MainWindow::selectedImplementationAvailable() const {
+    const auto *implementation = workspace_->selectedImplementation();
+    return implementation && execution_.canExecute(implementation->technology, environment_.toolchain());
+}
 void MainWindow::run() {
-    if (!workspace_->canRunSelectedImplementation() || !workspace_->hasValidRunParameters() ||
-        !workspace_->saveAll())
+    if (!selectedImplementationAvailable() || !workspace_->hasValidRunParameters() || !workspace_->saveAll())
         return;
     if (!settings_.value("trustedCodeAccepted", false).toBool()) {
         if (QMessageBox::warning(

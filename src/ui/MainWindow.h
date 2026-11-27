@@ -36,6 +36,7 @@ class MainWindow : public QMainWindow {
     QWidget *makeSystem();
     QWidget *makeSettings();
     bool canSwitchExperiment();
+    bool selectedImplementationAvailable() const;
     void createExperiment();
     void closeExperiment();
     void chooseExperimentFile();

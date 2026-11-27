@@ -23,7 +23,6 @@ class WorkspaceWidget : public QWidget {
     ExecutionState executionState() const { return shownState_; }
     RunConfiguration configuration() const;
     const Implementation *selectedImplementation() const;
-    bool canRunSelectedImplementation() const;
     bool hasValidRunParameters() const;
     void appendOutput(const QString &text, int channel);
     void setExecutionState(ExecutionState state, bool available);
@@ -72,7 +71,7 @@ class WorkspaceWidget : public QWidget {
     QLabel *openMpThreadsError_, *mpiProcessesError_;
     QPushButton *run_, *stop_;
     bool outputTruncated_ = false;
-    bool compilerAvailable_ = false;
+    bool backendAvailable_ = false;
     int outputCharacters_ = 0;
     ExecutionState shownState_ = ExecutionState::Idle;
 };

@@ -1,3 +1,4 @@
+#include "execution/backends/OpenMpBackend.h"
 #include "execution/backends/SequentialBackend.h"
 #include "services/EnvironmentService.h"
 #include "services/ExecutionService.h"
@@ -1333,6 +1334,68 @@ int main() {
         QTest::addColumn<bool>("hasBaseline");
         QTest::newRow("sequential-is-not-first") << true;
         QTest::newRow("sequential-is-missing") << false;
+    }
+    void openMpRunsSelectedMatrixWithConfiguredThreads() {
+        if (!compiler_.available)
+            QSKIP("GCC unavailable");
+        QVERIFY2(compiler_.openMp.available, qPrintable(compiler_.openMp.diagnostic));
+        const QDir root(fixture_->temp.path());
+        QFile example(":/test-fixtures/openmp_matrix.cpp");
+        QVERIFY(example.open(QIODevice::ReadOnly));
+        QVERIFY(writeBytes(root.filePath("openmp.cpp"), example.readAll()));
+        QVERIFY(writeBytes(root.filePath("main.cpp"), "#error wrong source in OpenMP build\n"));
+        auto manifest = candidateManifest();
+        manifest["formatVersion"] = 2;
+        auto implementations = manifest["implementations"].toArray();
+        const auto openMpId = newId();
+        implementations.append(
+            QJsonObject{{"id", openMpId}, {"technology", 1}, {"sourceFiles", QJsonArray{"openmp.cpp"}}});
+        manifest["implementations"] = implementations;
+        const auto path = root.filePath("experiment.json");
+        QVERIFY(writeBytes(path, QJsonDocument(manifest).toJson()));
+        QVERIFY2(fixture_->service->open(path, &fixture_->error), qPrintable(fixture_->error));
+
+        ExperimentWindow ui(*fixture_);
+        ui.execution.addBackend(std::make_unique<OpenMpBackend>());
+        ui.settings.setValue("trustedCodeAccepted", true);
+        ui.environment.check(compiler_.compilerPath);
+        QTRY_VERIFY_WITH_TIMEOUT(!ui.environment.checking(), 60000);
+        QVERIFY(ui.execution.canExecute(Technology::OpenMP, ui.environment.toolchain()));
+        ui.window.show();
+        ui.window.setPage(2);
+        auto *selector = ui.window.findChild<QComboBox *>("implementationSelector");
+        QTest::keyClick(selector, Qt::Key_Down);
+        auto *run = ui.window.findChild<QPushButton *>("runButton");
+        ui.window.findChild<QLineEdit *>("problemSize")->setText("3");
+        ui.window.findChild<QLineEdit *>("openMpThreads")->setText("3");
+        QVERIFY(run->isEnabled());
+        QSignalSpy done(&ui.execution, &ExecutionService::finished);
+        QTest::mouseClick(run, Qt::LeftButton);
+        QTRY_COMPARE_WITH_TIMEOUT(done.size(), 1, 60000);
+        const auto result = qvariant_cast<RunResult>(done.first().first());
+        QCOMPARE(result.status, ExecutionState::Completed);
+        QCOMPARE(result.technology, Technology::OpenMP);
+        QCOMPARE(result.implementationId, openMpId);
+        QCOMPARE(result.configuration.openMpThreads.value_or(0), 3);
+        QVERIFY(result.compilerFlags.contains("-fopenmp"));
+        auto output = result.standardOutput;
+        output.replace("\r\n", "\n");
+        QVERIFY2(output.contains("threads=3\n"), qPrintable(result.standardOutput));
+        QVERIFY(result.standardOutput.contains("verification=OK"));
+        const auto history = ui.history.list(result.experimentId);
+        QCOMPARE(history.size(), 1);
+        QCOMPARE(history.first().technology, Technology::OpenMP);
+        QCOMPARE(history.first().configuration.openMpThreads.value_or(0), 3);
+        QVERIFY(!history.first().configuration.mpiProcesses);
+
+        auto withoutOpenMp = ui.environment.toolchain();
+        withoutOpenMp.openMp.available = false;
+        QVERIFY(ui.execution.canExecute(Technology::Sequential, withoutOpenMp));
+        QVERIFY(!ui.execution.canExecute(Technology::OpenMP, withoutOpenMp));
+        QVERIFY(!ui.execution.start(*fixture_->service->current(), result.configuration, withoutOpenMp,
+                                    &fixture_->error, openMpId));
+        QVERIFY(fixture_->error.contains("OpenMP"));
+        QCOMPARE(ui.history.count(), 1);
     }
     void sequentialBaseline() {
         QFETCH(bool, hasBaseline);

@@ -299,9 +299,6 @@ const Implementation *WorkspaceWidget::selectedImplementation() const {
                 return &implementation;
     return nullptr;
 }
-bool WorkspaceWidget::canRunSelectedImplementation() const {
-    return technology_ == Technology::Sequential && selectedImplementation();
-}
 void WorkspaceWidget::selectImplementation(Technology technology) {
     if (technology == technology_)
         return;
@@ -451,8 +448,8 @@ void WorkspaceWidget::updateRunAvailability() {
     runForm_->setRowVisible(mpiProcesses_, mpiSelected);
     runForm_->setRowVisible(mpiProcessesError_, mpiSelected && !validParallelism);
     const bool busy = shownState_ == ExecutionState::Compiling || shownState_ == ExecutionState::Running;
-    run_->setEnabled(!busy && compilerAvailable_ && canRunSelectedImplementation() &&
-                     parameters.hasValidSize() && parameters.hasValidRepetitions() && validParallelism);
+    run_->setEnabled(!busy && backendAvailable_ && selectedImplementation() && parameters.hasValidSize() &&
+                     parameters.hasValidRepetitions() && validParallelism);
 }
 void WorkspaceWidget::appendOutput(const QString &text, int channel) {
     constexpr int visibleLimit = 256 * 1024;
@@ -470,7 +467,7 @@ void WorkspaceWidget::appendOutput(const QString &text, int channel) {
 }
 void WorkspaceWidget::setExecutionState(ExecutionState state, bool available) {
     const bool busy = state == ExecutionState::Compiling || state == ExecutionState::Running;
-    compilerAvailable_ = available;
+    backendAvailable_ = available;
     stop_->setEnabled(busy);
     technologies_->setEnabled(!busy);
     size_->setEnabled(!busy);
@@ -483,9 +480,8 @@ void WorkspaceWidget::setExecutionState(ExecutionState state, bool available) {
     technologyLabel_->setText(implementation);
     status_->setText(stateName(state) + QStringLiteral("  |  UTF-8  |  ") + implementation);
     run_->setToolTip(!selectedImplementation() ? QStringLiteral("Реализация отсутствует")
-                     : !canRunSelectedImplementation()
-                         ? QStringLiteral("Запуск этой технологии пока недоступен")
-                         : QString{});
+                     : !backendAvailable_      ? QStringLiteral("Запуск этой технологии пока недоступен")
+                                               : QString{});
     const auto previousState = shownState_;
     shownState_ = state;
     updateRunAvailability();

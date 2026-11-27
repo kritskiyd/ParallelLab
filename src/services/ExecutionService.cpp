@@ -18,8 +18,8 @@ constexpr qint64 sourceLimit = 4 * 1024 * 1024;
 }
 ExecutionService::ExecutionService(RunRepository &repository, QString directory,
                                    std::unique_ptr<IExecutionBackend> backend, QObject *parent)
-    : QObject(parent), repository_(repository), runDirectory_(std::move(directory)),
-      backend_(std::move(backend)) {
+    : QObject(parent), repository_(repository), runDirectory_(std::move(directory)) {
+    addBackend(std::move(backend));
     connect(&runner_, &ProcessRunner::finished, this, &ExecutionService::processFinished);
     nextRun_.setSingleShot(true);
     connect(&nextRun_, &QTimer::timeout, this, &ExecutionService::runNext);
@@ -27,6 +27,14 @@ ExecutionService::ExecutionService(RunRepository &repository, QString directory,
         const QString text = error ? stderrDecoder_(data) : stdoutDecoder_(data);
         emit output(text, state_ == ExecutionState::Compiling ? 2 : (error ? 1 : 0));
     });
+}
+void ExecutionService::addBackend(std::unique_ptr<IExecutionBackend> backend) {
+    const auto technology = backend->technology();
+    backends_.try_emplace(technology, std::move(backend));
+}
+bool ExecutionService::canExecute(Technology technology, const ToolchainConfiguration &toolchain) const {
+    const auto backend = backends_.find(technology);
+    return backend != backends_.end() && backend->second->toolchainAvailable(toolchain);
 }
 void ExecutionService::setState(ExecutionState state) {
     state_ = state;
@@ -56,8 +64,14 @@ bool ExecutionService::start(const Experiment &e, const RunConfiguration &c,
             ? e.implementations.cbegin()
             : std::find_if(e.implementations.cbegin(), e.implementations.cend(),
                            [&](const Implementation &i) { return i.id == implementationId; });
-    if (selected == e.implementations.cend() || selected->technology != backend_->technology())
+    if (selected == e.implementations.cend())
         return fail(QStringLiteral("Реализация не поддерживается."));
+    const auto backendEntry = backends_.find(selected->technology);
+    if (backendEntry == backends_.end())
+        return fail(QStringLiteral("Реализация не поддерживается."));
+    const auto *backend = backendEntry->second.get();
+    if (!backend->toolchainAvailable(toolchain))
+        return fail(QStringLiteral("Проверьте окружение для %1.").arg(technologyName(selected->technology)));
     if (!c.hasValidParallelism(selected->technology))
         return fail(QStringLiteral("Число потоков или процессов должно быть положительным целым."));
     result_ = {};
@@ -75,7 +89,7 @@ bool ExecutionService::start(const Experiment &e, const RunConfiguration &c,
     result_.createdAt = QDateTime::currentDateTimeUtc();
     result_.compilerName = toolchain.compilerPath;
     result_.compilerVersion = toolchain.compilerVersion;
-    result_.compilerFlags = backend_->compilerFlags();
+    result_.compilerFlags = backend->compilerFlags();
     const auto runRoot = QDir(runDirectory_).filePath(result_.id);
     if (!QDir().mkpath(runDirectory_) || !QDir(runDirectory_).mkdir(result_.id))
         return fail(QStringLiteral("Не удалось создать каталог запуска."));
@@ -114,7 +128,7 @@ bool ExecutionService::start(const Experiment &e, const RunConfiguration &c,
     if (sources.isEmpty())
         return fail(QStringLiteral("Нет файлов C++ для компиляции."));
     result_.sourceHash = QString::fromLatin1(hash.result().toHex());
-    const auto command = backend_->compileCommand(toolchain.compilerPath, sources, workingDirectory_);
+    const auto command = backend->compileCommand(toolchain.compilerPath, sources, workingDirectory_);
     QStringList invocation{command.program};
     invocation.append(command.arguments);
     result_.buildOutput =
@@ -125,6 +139,7 @@ bool ExecutionService::start(const Experiment &e, const RunConfiguration &c,
     removeIncompleteSnapshot.dismiss();
     qCInfo(executionLog) << "Starting run" << result_.id << "with" << c.repetitions << "repetitions";
     repetition_ = 0;
+    activeBackend_ = backend;
     setState(ExecutionState::Compiling);
     emit output(QStringLiteral("Начало компиляции\n"), 2);
     launch(command, 30000);
@@ -139,8 +154,10 @@ void ExecutionService::launch(const ProcessCommand &c, int timeoutMs) {
     const bool compiling = state_ == ExecutionState::Compiling;
     const auto origin = compiling ? QStringLiteral("Компилятор") : QStringLiteral("Запуск программы");
     emit output(origin + QStringLiteral(": \"%1\" %2\n").arg(c.program, quoted.join(' ')), compiling ? 2 : 0);
-    runner_.start(c.program, c.arguments, c.workingDirectory, timeoutMs,
-                  toolchainEnvironment(result_.compilerName));
+    auto environment = toolchainEnvironment(result_.compilerName);
+    for (auto it = c.environmentOverrides.cbegin(); it != c.environmentOverrides.cend(); ++it)
+        environment.insert(it.key(), it.value());
+    runner_.start(c.program, c.arguments, c.workingDirectory, timeoutMs, environment);
 }
 void ExecutionService::runNext() {
     if (!busy())
@@ -149,7 +166,8 @@ void ExecutionService::runNext() {
     ++repetition_;
     emit output(QStringLiteral("\nПовтор %1 / %2\n").arg(repetition_).arg(result_.configuration.repetitions),
                 0);
-    launch(backend_->runCommand(workingDirectory_, result_.configuration), result_.configuration.timeoutMs);
+    launch(activeBackend_->runCommand(workingDirectory_, result_.configuration),
+           result_.configuration.timeoutMs);
 }
 void ExecutionService::processFinished(const ProcessOutcome &o) {
     const bool compiling = state_ == ExecutionState::Compiling;
