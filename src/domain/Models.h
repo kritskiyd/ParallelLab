@@ -48,6 +48,7 @@ struct SystemSnapshot {
     std::optional<int> physicalCores;
     std::optional<qint64> ramBytes;
     QString gpuModel, osName, osVersion, architecture;
+    std::optional<bool> nvidiaGpuDetected;
     QDateTime capturedAt;
     QJsonObject toJson() const;
 };

@@ -36,6 +36,27 @@ QString pickExperimentManifest(QWidget *parent, const QString &directory) {
 }
 
 constexpr int experimentPathRole = Qt::UserRole + 1;
+QStringList systemLines(const SystemSnapshot &snapshot) {
+    const auto unknown = QStringLiteral("Неизвестно");
+    const auto visible = [&](const QString &value) { return value.isEmpty() ? unknown : value; };
+    const auto memory = snapshot.ramBytes ? QString::number(*snapshot.ramBytes / 1073741824.0, 'f', 1) +
+                                                QStringLiteral(" ГиБ")
+                                          : unknown;
+    const auto nvidia = !snapshot.nvidiaGpuDetected   ? unknown
+                        : *snapshot.nvidiaGpuDetected ? QStringLiteral("Обнаружен")
+                                                      : QStringLiteral("Не обнаружен");
+    return {QStringLiteral("Процессор: ") + visible(snapshot.cpuModel),
+            QStringLiteral("Физических ядер: ") +
+                (snapshot.physicalCores ? QString::number(*snapshot.physicalCores) : unknown),
+            QStringLiteral("Логических ядер: ") +
+                (snapshot.logicalCores > 0 ? QString::number(snapshot.logicalCores) : unknown),
+            QStringLiteral("Оперативная память: ") + memory,
+            QStringLiteral("ОС: ") + visible(snapshot.osName),
+            QStringLiteral("Ядро ОС: ") + visible(snapshot.osVersion),
+            QStringLiteral("Архитектура: ") + visible(snapshot.architecture),
+            QStringLiteral("GPU: ") + visible(snapshot.gpuModel),
+            QStringLiteral("NVIDIA GPU: ") + nvidia};
+}
 class EmptyTable final : public QTableWidget {
   public:
     using QTableWidget::QTableWidget;
@@ -356,6 +377,8 @@ QWidget *MainWindow::makeSystem() {
     auto *layout = pageLayout(page);
     layout->addWidget(heading(QStringLiteral("Характеристики системы")));
     systemInfo_ = new QLabel;
+    systemInfo_->setObjectName("systemInfo");
+    systemInfo_->setTextFormat(Qt::PlainText);
     systemInfo_->setWordWrap(true);
     systemInfo_->setTextInteractionFlags(Qt::TextSelectableByMouse);
     layout->addWidget(systemInfo_);
@@ -440,15 +463,7 @@ void MainWindow::refresh() {
     refreshExperimentSelector(list);
     refreshContext();
     refreshResults();
-    const auto s = system_.capture();
-    systemInfo_->setText(
-        QStringLiteral("Процессор: %1\n\nЛогических ядер: %2\n\nОперативная память: %3\n\nОС: %4\n\nЯдро ОС: "
-                       "%5\n\nАрхитектура: %6\n\nGPU: не определён")
-            .arg(s.cpuModel.isEmpty() ? QStringLiteral("Не определён") : s.cpuModel)
-            .arg(s.logicalCores)
-            .arg(s.ramBytes ? QString::number(*s.ramBytes / 1073741824.0, 'f', 1) + QStringLiteral(" ГиБ")
-                            : QStringLiteral("Не определена"),
-                 s.osName, s.osVersion, s.architecture));
+    systemInfo_->setText(systemLines(system_.capture()).join("\n\n"));
 }
 void MainWindow::refreshEnvironment() {
     const auto &c = environment_.toolchain();

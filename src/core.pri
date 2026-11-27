@@ -1,4 +1,5 @@
 INCLUDEPATH += $$PWD
+win32: LIBS += -ldxgi
 HEADERS += $$PWD/domain/Models.h \
     $$PWD/storage/DatabaseManager.h $$PWD/storage/ExperimentRepository.h $$PWD/storage/RunRepository.h \
     $$PWD/services/ExperimentService.h $$PWD/services/ExecutionService.h $$PWD/services/EnvironmentService.h \

@@ -573,6 +573,39 @@ class ParallelLabTests : public QObject {
         QCOMPARE(failed.mpi.path, checked.mpi.path);
         QCOMPARE(failed.mpi.version, checked.mpi.version);
     }
+    void systemPageShowsInventoryWithoutAssumingNvidia() {
+        ExperimentWindow ui(*fixture_);
+        ui.window.setPage(5);
+        auto *label = ui.window.findChild<QLabel *>("systemInfo");
+        QVERIFY(label);
+        const auto snapshot = ui.system.capture();
+        const auto text = label->text();
+        QVERIFY(snapshot.logicalCores > 0);
+        QVERIFY(snapshot.ramBytes.value_or(0) > 0);
+        QVERIFY(!snapshot.osName.isEmpty());
+        QVERIFY(text.contains(QStringLiteral("Логических ядер: %1").arg(snapshot.logicalCores)));
+        QVERIFY(text.contains(QStringLiteral("Оперативная память: ")));
+        QVERIFY(text.contains(QStringLiteral("ОС: ") + snapshot.osName));
+        const auto unknown = QStringLiteral("Неизвестно");
+        QVERIFY(text.contains(QStringLiteral("Процессор: ") +
+                              (snapshot.cpuModel.isEmpty() ? unknown : snapshot.cpuModel)));
+        const auto physical = snapshot.physicalCores ? QString::number(*snapshot.physicalCores) : unknown;
+        QVERIFY(text.contains(QStringLiteral("Физических ядер: ") + physical));
+        QVERIFY(text.contains(QStringLiteral("GPU: ") +
+                              (snapshot.gpuModel.isEmpty() ? unknown : snapshot.gpuModel)));
+        const auto nvidia = !snapshot.nvidiaGpuDetected   ? unknown
+                            : *snapshot.nvidiaGpuDetected ? QStringLiteral("Обнаружен")
+                                                          : QStringLiteral("Не обнаружен");
+        QVERIFY(text.contains(QStringLiteral("NVIDIA GPU: ") + nvidia));
+        QCOMPARE(ui.execution.canExecute(Technology::Sequential, compiler_), compiler_.available);
+
+        SystemSnapshot undiscovered;
+        QVERIFY(!undiscovered.toJson().contains("nvidiaGpuDetected"));
+        undiscovered.nvidiaGpuDetected = false;
+        const auto explicitlyAbsent = undiscovered.toJson().value("nvidiaGpuDetected");
+        QVERIFY(explicitlyAbsent.isBool());
+        QVERIFY(!explicitlyAbsent.toBool());
+    }
     void missingMpiKeepsGccAndOpenMpAvailable() {
         if (!compiler_.available)
             QSKIP("GCC unavailable");

@@ -143,6 +143,8 @@ QVector<RunResult> RunRepository::list(const QString &experimentId, QString *err
         r.snapshot.osVersion = s["osVersion"].toString();
         r.snapshot.architecture = s["architecture"].toString();
         r.snapshot.gpuModel = s["gpuModel"].toString();
+        if (s["nvidiaGpuDetected"].isBool())
+            r.snapshot.nvidiaGpuDetected = s["nvidiaGpuDetected"].toBool();
         r.snapshot.capturedAt = QDateTime::fromString(s["capturedAt"].toString(), Qt::ISODateWithMs);
         if (s.contains("ramBytes"))
             r.snapshot.ramBytes = static_cast<qint64>(s["ramBytes"].toDouble());
