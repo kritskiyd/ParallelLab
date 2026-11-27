@@ -39,6 +39,7 @@ class WorkspaceWidget : public QWidget {
     };
 
     void openFile(const QString &relative, const std::optional<QString> &preparedText = std::nullopt);
+    bool saveEditor(CodeEditor &editor);
     void clearOutput();
     void switchExperiment(const QString &id);
     ExperimentService &experiments_;

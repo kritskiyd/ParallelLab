@@ -113,16 +113,11 @@ WorkspaceWidget::WorkspaceWidget(ExperimentService &experiments, QWidget *parent
                                       QMessageBox::Save | QMessageBox::Discard | QMessageBox::Cancel);
             if (answer == QMessageBox::Cancel)
                 return;
-            if (answer == QMessageBox::Save) {
-                QString error;
-                if (!experiments_.saveSource(editor->property("relativePath").toString(),
-                                             editor->toPlainText(), &error)) {
-                    QMessageBox::warning(this, QStringLiteral("Сохранение"), error);
-                    return;
-                }
-            }
+            if (answer == QMessageBox::Save && !saveEditor(*editor))
+                return;
         }
         editors_->removeTab(index);
+        editor->document()->disconnect(this);
         editor->deleteLater();
         emit dirtyChanged();
     });
@@ -219,6 +214,7 @@ void WorkspaceWidget::openFile(const QString &relative, const std::optional<QStr
     auto *editor = new CodeEditor;
     editor->setObjectName("codeEditor");
     editor->setProperty("relativePath", relative);
+    editor->setProperty("savedSourceText", text);
     editor->setPlainText(text);
     editor->document()->setModified(false);
     const int index = editors_->addTab(editor, QFileInfo(relative).fileName());
@@ -289,17 +285,25 @@ bool WorkspaceWidget::hasChanges() const {
 bool WorkspaceWidget::saveAll() {
     for (int i = 0; i < editors_->count(); ++i) {
         auto *editor = qobject_cast<CodeEditor *>(editors_->widget(i));
-        if (!editor->document()->isModified())
-            continue;
-        QString error;
-        if (!experiments_.saveSource(editor->property("relativePath").toString(), editor->toPlainText(),
-                                     &error)) {
-            QMessageBox::warning(this, QStringLiteral("Сохранение"), error);
+        if (editor->document()->isModified() && !saveEditor(*editor))
             return false;
-        }
-        editor->document()->setModified(false);
     }
-    emit dirtyChanged();
+    return true;
+}
+bool WorkspaceWidget::saveEditor(CodeEditor &editor) {
+    const auto relative = editor.property("relativePath").toString();
+    const auto text = editor.toPlainText();
+    QString error;
+    const auto diskText = experiments_.readSource(relative, &error);
+    if (error.isEmpty() && diskText != editor.property("savedSourceText").toString() && diskText != text)
+        error = QStringLiteral("Файл изменён на диске. Скопируйте правки и откройте актуальный файл.");
+    if (!error.isEmpty() || !experiments_.saveSource(relative, text, &error)) {
+        QMessageBox::warning(this, QStringLiteral("Сохранение"),
+                             QStringLiteral("%1\n%2").arg(relative, error));
+        return false;
+    }
+    editor.setProperty("savedSourceText", text);
+    editor.document()->setModified(false);
     return true;
 }
 bool WorkspaceWidget::confirmLeave() {

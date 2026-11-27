@@ -26,6 +26,7 @@
 #include <QSpinBox>
 #include <QSqlQuery>
 #include <QStandardPaths>
+#include <QTabBar>
 #include <QTabWidget>
 #include <QTableWidget>
 #include <QTemporaryDir>
@@ -98,7 +99,7 @@ struct DialogObservation {
     QStringList messages;
 };
 
-DialogObservation exerciseFileDialog(QPushButton *button, const std::function<void(QFileDialog &)> &dismiss,
+DialogObservation exerciseFileDialog(QWidget *button, const std::function<void(QFileDialog &)> &dismiss,
                                      QMessageBox::StandardButton answer = QMessageBox::Cancel) {
     // Только в тесте используем Qt Widgets, чтобы ввод был одинаковым на Windows и offscreen Linux.
     const bool disabledNative = QCoreApplication::testAttribute(Qt::AA_DontUseNativeDialogs);
@@ -702,6 +703,124 @@ class ParallelLabTests : public QObject {
                 QVERIFY(window.grab().save(QDir(root).filePath(QString("page-%1.png").arg(i))));
             }
         }
+    }
+    void workspaceSavesSeveralFiles() {
+        const QString firstPath = "cpu/main.cpp";
+        const QString secondPath = "helpers/main.cpp";
+        const QDir root(fixture_->temp.path());
+        QVERIFY(root.mkpath("cpu"));
+        QVERIFY(root.mkpath("helpers"));
+        QVERIFY(writeBytes(root.filePath(firstPath), "// first file\n"));
+        QVERIFY(writeBytes(root.filePath(secondPath), "// second file\n"));
+        auto manifest = candidateManifest();
+        auto implementation = manifest["implementations"].toArray().first().toObject();
+        implementation["sourceFiles"] = QJsonArray{firstPath, secondPath};
+        manifest["implementations"] = QJsonArray{implementation};
+        const auto path = root.filePath("experiment.json");
+        QVERIFY(writeBytes(path, QJsonDocument(manifest).toJson()));
+        QVERIFY2(fixture_->service->open(path, &fixture_->error), qPrintable(fixture_->error));
+
+        ExperimentWindow ui(*fixture_);
+        ui.window.show();
+        ui.window.setPage(2);
+        auto *tabs = ui.window.findChild<QTabWidget *>("editorTabs");
+        auto *tree = ui.window.findChild<QTreeWidget *>("fileTree");
+        QCOMPARE(tabs->count(), 1);
+        QCOMPARE(tree->topLevelItem(0)->childCount(), 2);
+        auto *first = qobject_cast<CodeEditor *>(tabs->currentWidget());
+        QVERIFY(first);
+        QCOMPARE(first->toPlainText(), QString("// first file\n"));
+        tree->setCurrentItem(tree->topLevelItem(0)->child(1));
+        QTest::keyClick(tree, Qt::Key_Return);
+        QCOMPARE(tabs->count(), 2);
+        auto *second = qobject_cast<CodeEditor *>(tabs->currentWidget());
+        QVERIFY(second && first != second);
+        QCOMPARE(second->toPlainText(), QString("// second file\n"));
+        QCOMPARE(tabs->tabToolTip(0), firstPath);
+        QCOMPARE(tabs->tabToolTip(1), secondPath);
+        first->appendPlainText(QStringLiteral("// Правка первого файла"));
+        QVERIFY(!second->document()->isModified());
+        second->appendPlainText(QStringLiteral("// Правка второго файла"));
+        QVERIFY(tabs->tabText(0).endsWith(" *"));
+        QVERIFY(tabs->tabText(1).endsWith(" *"));
+        tree->setCurrentItem(tree->topLevelItem(0)->child(0));
+        QTest::keyClick(tree, Qt::Key_Return);
+        QCOMPARE(tabs->currentWidget(), first);
+        QCOMPARE(tabs->count(), 2);
+
+        QApplication::setActiveWindow(&ui.window);
+        first->setFocus();
+        QCoreApplication::processEvents();
+        QTest::keyClick(first, Qt::Key_S, Qt::ControlModifier);
+        QTRY_VERIFY(!first->document()->isModified());
+        QVERIFY(!second->document()->isModified());
+        QCOMPARE(tabs->tabText(0), QString("main.cpp"));
+        QCOMPARE(tabs->tabText(1), QString("main.cpp"));
+        const auto firstText = first->toPlainText();
+        const auto secondText = second->toPlainText();
+        fixture_->service->closeCurrent();
+        QVERIFY2(fixture_->service->open(path, &fixture_->error), qPrintable(fixture_->error));
+        QCOMPARE(fixture_->service->readSource(firstPath, &fixture_->error), firstText);
+        QCOMPARE(fixture_->service->readSource(secondPath, &fixture_->error), secondText);
+    }
+    void workspaceClosesEditedTab_data() {
+        QTest::addColumn<QString>("mode");
+        QTest::newRow("cancel") << QString("cancel");
+        QTest::newRow("save") << QString("save");
+        QTest::newRow("discard") << QString("discard");
+        QTest::newRow("read-only") << QString("read-only");
+        QTest::newRow("external-edit") << QString("external-edit");
+        QTest::newRow("invalid-utf8") << QString("invalid-utf8");
+    }
+    void workspaceClosesEditedTab() {
+        QFETCH(QString, mode);
+        QVERIFY(fixture_->create());
+        const QString relative = "src/sequential/main.cpp";
+        const auto path = QDir(fixture_->service->current()->directory).filePath(relative);
+        const auto original = fixture_->service->readSource(relative, &fixture_->error).toUtf8();
+        ExperimentWindow ui(*fixture_);
+        ui.window.show();
+        ui.window.setPage(2);
+        auto *tabs = ui.window.findChild<QTabWidget *>("editorTabs");
+        auto *editor = qobject_cast<CodeEditor *>(tabs->currentWidget());
+        QVERIFY(editor);
+        editor->appendPlainText("// still in the editor");
+        const auto draft = editor->toPlainText();
+        const auto originalPermissions = QFile::permissions(path);
+        const auto restore = qScopeGuard([&] { QFile::setPermissions(path, originalPermissions); });
+        if (mode == "read-only")
+            QVERIFY(QFile::setPermissions(path, QFileDevice::ReadOwner | QFileDevice::ReadUser));
+        const auto beforeClose = mode == "external-edit"  ? QByteArray("// external change\n")
+                                 : mode == "invalid-utf8" ? QByteArray("// \xff\n")
+                                                          : original;
+        if (beforeClose != original)
+            QVERIFY(writeBytes(path, beforeClose));
+
+        auto *close = tabs->tabBar()->tabButton(0, QTabBar::RightSide);
+        if (!close)
+            close = tabs->tabBar()->tabButton(0, QTabBar::LeftSide);
+        QVERIFY(close && close->isVisible());
+        const auto answer = mode == "cancel"    ? QMessageBox::Cancel
+                            : mode == "discard" ? QMessageBox::Discard
+                                                : QMessageBox::Save;
+        const auto observed = exerciseFileDialog(close, {}, answer);
+        QVERIFY(!observed.timedOut);
+        const bool expectError = mode == "read-only" || mode == "external-edit" || mode == "invalid-utf8";
+        QCOMPARE(observed.messages.size(), expectError ? 2 : 1);
+        if (expectError)
+            QVERIFY(observed.messages.last().contains(relative));
+        if (mode == "cancel" || expectError) {
+            QCOMPARE(tabs->currentWidget(), editor);
+            QCOMPARE(editor->toPlainText(), draft);
+            QVERIFY(editor->document()->isModified());
+            QVERIFY(tabs->tabText(0).endsWith(" *"));
+        } else {
+            QCOMPARE(tabs->count(), 0);
+            QVERIFY(!ui.window.findChild<WorkspaceWidget *>()->hasChanges());
+        }
+        QFile file(path);
+        QVERIFY(file.open(QIODevice::ReadOnly));
+        QCOMPARE(file.readAll(), mode == "save" ? draft.toUtf8() : beforeClose);
     }
     void workspaceNavigationKeepsExperiment() {
         const QString sameName = QStringLiteral("Матрицы");

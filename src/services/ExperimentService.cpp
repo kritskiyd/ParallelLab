@@ -130,6 +130,8 @@ std::optional<PreparedExperiment> prepareExperiment(const QString &path, QString
         if (!source)
             return fail(
                 QStringLiteral("Не удалось прочитать исходный файл «%1»: %2").arg(relative, readError));
+        if (!source->isValidUtf8())
+            return fail(QStringLiteral("Исходный файл «%1» должен быть в кодировке UTF-8.").arg(relative));
         if (implementation.sourceFiles.isEmpty())
             prepared.firstSourceText = QString::fromUtf8(*source);
         canonicalPaths.insert(sourcePath);
@@ -265,7 +267,14 @@ QString ExperimentService::readSource(const QString &relative, QString *error) c
         return {};
     }
     const auto source = readFile(path, sourceLimit, error);
-    return source ? QString::fromUtf8(*source) : QString{};
+    if (!source)
+        return {};
+    if (!source->isValidUtf8()) {
+        if (error)
+            *error = QStringLiteral("Исходный файл «%1» должен быть в кодировке UTF-8.").arg(relative);
+        return {};
+    }
+    return QString::fromUtf8(*source);
 }
 bool ExperimentService::saveSource(const QString &relative, const QString &text, QString *error) {
     if (!current_) {
