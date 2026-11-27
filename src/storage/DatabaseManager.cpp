@@ -29,9 +29,10 @@ bool DatabaseManager::open(const QString &path, QString *error) {
     if (!q.exec("PRAGMA user_version") || !q.next())
         return fail(q.lastError().text());
     const int version = q.value(0).toInt();
-    if (version > 1)
+    q.finish();
+    if (version > 2)
         return fail(QStringLiteral("База создана более новой версией приложения."));
-    if (version == 1)
+    if (version == 2)
         return true;
     const QStringList schema{
         "CREATE TABLE experiments(id TEXT PRIMARY KEY,name TEXT NOT NULL,description TEXT,directory_path "
@@ -56,18 +57,24 @@ bool DatabaseManager::open(const QString &path, QString *error) {
         "CREATE INDEX idx_runs_experiment_created ON runs(experiment_id,created_at)",
         "CREATE INDEX idx_runs_implementation ON runs(implementation_id)",
         "CREATE INDEX idx_runs_snapshot ON runs(system_snapshot_id)",
-        "CREATE INDEX idx_samples_run ON run_samples(run_id)",
-        "PRAGMA user_version=1"};
+        "CREATE INDEX idx_samples_run ON run_samples(run_id)"};
+    QStringList updates;
+    if (version == 0)
+        updates = schema;
+    updates << "ALTER TABLE run_samples ADD COLUMN process_elapsed_ms REAL" << "PRAGMA user_version=2";
     if (!database_.transaction())
         return fail(database_.lastError().text());
-    for (const QString &sql : schema)
+    for (const QString &sql : updates)
         if (!q.exec(sql)) {
             const QString message = q.lastError().text();
             database_.rollback();
             return fail(message);
         }
-    if (!database_.commit())
-        return fail(database_.lastError().text());
+    if (!database_.commit()) {
+        const QString message = database_.lastError().text();
+        database_.rollback();
+        return fail(message);
+    }
     return true;
 }
 } // namespace pl

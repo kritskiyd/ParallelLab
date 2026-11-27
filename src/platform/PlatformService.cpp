@@ -45,7 +45,7 @@ SystemSnapshot captureSystem() {
 }
 void configureChildProcess(QProcess &p) {
 #ifdef Q_OS_UNIX
-    p.setChildProcessModifier([] { ::setsid(); });
+    p.setUnixProcessParameters(QProcess::UnixProcessFlag::CreateNewSession);
 #else
     Q_UNUSED(p)
 #endif

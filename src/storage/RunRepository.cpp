@@ -63,12 +63,12 @@ bool RunRepository::save(const RunResult &r, QString *error) {
     if (!q.exec())
         return fail(q.lastError().text());
     for (const auto &sample : r.samples) {
-        q.prepare("INSERT INTO run_samples(run_id,repetition_index,execution_time_ms,status,exit_code) "
-                  "VALUES(?,?,?,?,?)");
-        for (const auto &v :
-             QVariantList{r.id, sample.repetitionIndex,
-                          sample.executionTimeMs ? QVariant(*sample.executionTimeMs) : QVariant{},
-                          int(sample.status), sample.exitCode})
+        q.prepare("INSERT INTO run_samples(run_id,repetition_index,execution_time_ms,status,exit_code,"
+                  "process_elapsed_ms) VALUES(?,?,?,?,?,?)");
+        for (const auto &v : QVariantList{
+                 r.id, sample.repetitionIndex,
+                 sample.executionTimeMs ? QVariant(*sample.executionTimeMs) : QVariant{}, int(sample.status),
+                 sample.exitCode, sample.processElapsedMs ? QVariant(*sample.processElapsedMs) : QVariant{}})
             q.addBindValue(v);
         if (!q.exec())
             return fail(q.lastError().text());
@@ -149,8 +149,8 @@ QVector<RunResult> RunRepository::list(const QString &experimentId, QString *err
         if (s.contains("physicalCores"))
             r.snapshot.physicalCores = s["physicalCores"].toInt();
         QSqlQuery samples(database_);
-        samples.prepare("SELECT repetition_index,execution_time_ms,status,exit_code FROM run_samples WHERE "
-                        "run_id=? ORDER BY repetition_index");
+        samples.prepare("SELECT repetition_index,execution_time_ms,status,exit_code,process_elapsed_ms "
+                        "FROM run_samples WHERE run_id=? ORDER BY repetition_index");
         samples.addBindValue(r.id);
         if (samples.exec())
             while (samples.next()) {
@@ -160,6 +160,8 @@ QVector<RunResult> RunRepository::list(const QString &experimentId, QString *err
                     sample.executionTimeMs = samples.value(1).toDouble();
                 sample.status = static_cast<ExecutionState>(samples.value(2).toInt());
                 sample.exitCode = samples.value(3).toInt();
+                if (!samples.value(4).isNull())
+                    sample.processElapsedMs = samples.value(4).toDouble();
                 r.samples.append(sample);
             }
         result.append(r);

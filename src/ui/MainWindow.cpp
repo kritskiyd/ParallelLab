@@ -313,12 +313,15 @@ QWidget *MainWindow::makeResults() {
             QStringLiteral("ОС: ") + r.snapshot.osName + " | " + r.snapshot.architecture,
             QStringLiteral("\nОтдельные повторы")};
         for (const auto &sample : r.samples) {
+            QString duration = QStringLiteral("Нет измерения");
+            if (sample.executionTimeMs)
+                duration = QString::number(*sample.executionTimeMs, 'f', 3) + QStringLiteral(" мс");
+            else if (sample.processElapsedMs)
+                duration =
+                    QStringLiteral("До завершения процесса: %1 мс").arg(*sample.processElapsedMs, 0, 'f', 3);
             lines.append(QStringLiteral("%1. %2 | %3")
                              .arg(sample.repetitionIndex)
-                             .arg(stateName(sample.status),
-                                  sample.executionTimeMs ? QString::number(*sample.executionTimeMs, 'f', 3) +
-                                                               QStringLiteral(" мс")
-                                                         : QStringLiteral("Нет измерения")));
+                             .arg(stateName(sample.status), duration));
         }
         lines << QStringLiteral("\nСтандартный вывод (stdout)") << r.standardOutput
               << QStringLiteral("\nОшибки (stderr)") << r.standardError << QStringLiteral("\nВывод сборки")

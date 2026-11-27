@@ -64,6 +64,7 @@ struct ToolchainConfiguration {
 struct RunSample {
     int repetitionIndex = 0;
     std::optional<double> executionTimeMs;
+    std::optional<double> processElapsedMs;
     ExecutionState status = ExecutionState::Idle;
     int exitCode = -1;
 };

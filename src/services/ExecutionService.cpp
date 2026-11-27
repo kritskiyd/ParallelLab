@@ -193,6 +193,8 @@ void ExecutionService::processFinished(const ProcessOutcome &o) {
         sample.repetitionIndex = repetition_;
         sample.status = outcome;
         sample.exitCode = o.exitCode;
+        if (o.started)
+            sample.processElapsedMs = o.elapsedMs;
         if (outcome == ExecutionState::Completed)
             sample.executionTimeMs = o.elapsedMs;
         result_.samples.append(sample);

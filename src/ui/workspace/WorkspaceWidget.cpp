@@ -78,6 +78,7 @@ WorkspaceWidget::WorkspaceWidget(ExperimentService &experiments, QWidget *parent
     batch->setToolTip(QStringLiteral("Серии конфигураций появятся в следующей итерации."));
     toolbar->addWidget(batch);
     stop_ = new QPushButton(style()->standardIcon(QStyle::SP_MediaStop), QStringLiteral("Остановить"));
+    stop_->setObjectName("stopButton");
     stop_->setEnabled(false);
     toolbar->addWidget(stop_);
     connect(stop_, &QPushButton::clicked, this, &WorkspaceWidget::stopRequested);
@@ -506,6 +507,9 @@ void WorkspaceWidget::showResult(const RunResult &result) {
     if (result.representativeTimeMs)
         text += QStringLiteral("Wall-clock process time (медиана): %1 мс\n")
                     .arg(*result.representativeTimeMs, 0, 'f', 3);
+    else if (!result.samples.isEmpty() && result.samples.last().processElapsedMs)
+        text += QStringLiteral("Время до завершения процесса: %1 мс\n")
+                    .arg(*result.samples.last().processElapsedMs, 0, 'f', 3);
     text += QStringLiteral("Размер матрицы N: %1\nПовторы: %2\nТайм-аут: %3 мс\n")
                 .arg(result.configuration.size)
                 .arg(result.configuration.repetitions)

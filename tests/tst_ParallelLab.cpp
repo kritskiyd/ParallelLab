@@ -793,6 +793,60 @@ int main() {
         QCOMPARE(r->status, ExecutionState::Cancelled);
         QVERIFY(!r->representativeTimeMs);
     }
+    void stopButtonTerminatesDescendant() {
+        if (!compiler_.available)
+            QSKIP("GCC unavailable");
+        QVERIFY(fixture_->create());
+        QFile source(":/test-fixtures/process_tree.cpp");
+        QVERIFY(source.open(QIODevice::ReadOnly));
+        QVERIFY(fixture_->code(QString::fromUtf8(source.readAll())));
+        ExperimentWindow ui(*fixture_);
+        ui.window.show();
+        ui.window.setPage(2);
+        auto *stop = ui.window.findChild<QPushButton *>("stopButton");
+        QVERIFY(stop);
+        QVERIFY(!stop->isEnabled());
+        QSignalSpy finished(&ui.execution, &ExecutionService::finished);
+        QSignalSpy output(&ui.execution, &ExecutionService::output);
+        RunConfiguration configuration;
+        configuration.timeoutMs = 20000;
+        QVERIFY(
+            ui.execution.start(*fixture_->service->current(), configuration, compiler_, &fixture_->error));
+        const auto parentReady = [&] {
+            for (const auto &event : output)
+                if (event[0].toString().contains("ready to spawn child"))
+                    return true;
+            return false;
+        };
+        QTRY_VERIFY_WITH_TIMEOUT(parentReady(), 15000);
+        QCOMPARE(ui.execution.state(), ExecutionState::Running);
+        const QDir runs(fixture_->temp.filePath("runs"));
+        const auto folders = runs.entryList(QDir::Dirs | QDir::NoDotAndDotDot);
+        QCOMPARE(folders.size(), 1);
+        const QDir snapshot(runs.filePath(folders.first() + "/source"));
+        const auto checkChild = snapshot.filePath("check-child.flag");
+        const auto releaseChild = qScopeGuard([&] { writeBytes(checkChild, "exit"); });
+        QVERIFY(writeBytes(snapshot.filePath("spawn-child.flag"), "spawn"));
+        QTRY_VERIFY_WITH_TIMEOUT(QFileInfo::exists(snapshot.filePath("child.ready")), 7000);
+        QVERIFY(stop->isEnabled());
+        QTest::mouseClick(stop, Qt::LeftButton);
+        QTRY_COMPARE_WITH_TIMEOUT(finished.size(), 1, 10000);
+
+        const auto result = qvariant_cast<RunResult>(finished.first().first());
+        QCOMPARE(result.status, ExecutionState::Cancelled);
+        QVERIFY(!stop->isEnabled());
+        QCOMPARE(result.samples.size(), 1);
+        QVERIFY(result.samples.first().processElapsedMs.value_or(0) > 0);
+        QVERIFY(!result.samples.first().executionTimeMs);
+        QVERIFY(!result.representativeTimeMs);
+        const auto saved = ui.history.list(result.experimentId).first();
+        QCOMPARE(saved.status, ExecutionState::Cancelled);
+        QCOMPARE(saved.exitCode, result.exitCode);
+        QCOMPARE(saved.samples.first().processElapsedMs, result.samples.first().processElapsedMs);
+        QVERIFY(writeBytes(checkChild, "exit"));
+        QTest::qWait(500);
+        QVERIFY(!QFileInfo::exists(snapshot.filePath("child.survived")));
+    }
     void processTimeout() {
         if (!compiler_.available)
             QSKIP("GCC unavailable");
@@ -898,12 +952,23 @@ int main() {
         QVERIFY(!QFileInfo::exists(fixture_->temp.filePath("runs")));
         QCOMPARE(ui.history.count(), 0);
     }
+    void persistentResultsAfterDatabaseReopen_data() {
+        QTest::addColumn<bool>("legacySchema");
+        QTest::newRow("current-schema") << false;
+        QTest::newRow("migrate-v1") << true;
+    }
     void persistentResultsAfterDatabaseReopen() {
+        QFETCH(bool, legacySchema);
         if (!compiler_.available)
             QSKIP("GCC unavailable");
         QVERIFY(fixture_->create());
         const auto r = execute();
         QVERIFY(r);
+        if (legacySchema) {
+            QSqlQuery legacy(fixture_->db.database());
+            QVERIFY(legacy.exec("ALTER TABLE run_samples DROP COLUMN process_elapsed_ms"));
+            QVERIFY(legacy.exec("PRAGMA user_version=1"));
+        }
         DatabaseManager other;
         QVERIFY(other.open(fixture_->temp.filePath("catalog.sqlite"), &fixture_->error));
         RunRepository repository(other.database());
@@ -912,6 +977,8 @@ int main() {
         QCOMPARE(list[0].id, r->id);
         QCOMPARE(list[0].sourceHash, r->sourceHash);
         QCOMPARE(list[0].samples.size(), 1);
+        QCOMPARE(list[0].samples.first().executionTimeMs, r->samples.first().executionTimeMs);
+        QCOMPARE(list[0].samples.first().processElapsedMs.has_value(), !legacySchema);
         QCOMPARE(list[0].standardOutput, r->standardOutput);
         QCOMPARE(list[0].configuration.environment, ExecutionEnvironment::Native);
         auto legacyConfiguration = r->configuration.toJson();

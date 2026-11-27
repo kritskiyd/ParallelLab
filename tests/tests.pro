@@ -11,4 +11,4 @@ DESTDIR = $$OUT_PWD/bin
 include($$PWD/../src/core.pri)
 include($$PWD/../src/ui/ui.pri)
 SOURCES += $$PWD/tst_ParallelLab.cpp
-RESOURCES += $$PWD/../resources/resources.qrc
+RESOURCES += $$PWD/../resources/resources.qrc $$PWD/fixtures.qrc

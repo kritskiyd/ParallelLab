@@ -1,0 +1,5 @@
+<RCC>
+    <qresource prefix="/test-fixtures">
+        <file alias="process_tree.cpp">fixtures/process_tree.cpp</file>
+    </qresource>
+</RCC>
