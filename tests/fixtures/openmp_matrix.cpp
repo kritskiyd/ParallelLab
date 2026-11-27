@@ -1,7 +1,10 @@
+#include <chrono>
 #include <iostream>
 #include <omp.h>
+#include <string_view>
+#include <thread>
 
-int main() {
+int main(int argc, char **argv) {
     constexpr int n = 3;
     const int a[n][n]{{1, 2, 3}, {4, 5, 6}, {7, 8, 9}};
     const int b[n][n]{{1, 0, 1}, {0, 2, 1}, {3, 0, 1}};
@@ -24,5 +27,13 @@ int main() {
                 std::cerr << "Incorrect matrix product\n";
                 return 1;
             }
-    std::cout << "threads=" << threads << "\nverification=OK\n";
+    std::cout << "threads=" << threads << "\nverification=OK" << std::endl;
+    const std::string_view mode = argc > 2 ? argv[2] : "";
+    if (mode == "fail") {
+        std::cerr << "Controlled OpenMP failure\n";
+        return 17;
+    }
+    if (mode == "wait")
+        for (;;)
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
 }

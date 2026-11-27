@@ -1397,6 +1397,73 @@ int main() {
         QVERIFY(fixture_->error.contains("OpenMP"));
         QCOMPARE(ui.history.count(), 1);
     }
+    void openMpFailureAndStop_data() {
+        QTest::addColumn<bool>("cancel");
+        QTest::newRow("nonzero-exit") << false;
+        QTest::newRow("controlled-stop") << true;
+    }
+    void openMpFailureAndStop() {
+        QFETCH(bool, cancel);
+        if (!compiler_.available)
+            QSKIP("GCC unavailable");
+        QVERIFY2(compiler_.openMp.available, qPrintable(compiler_.openMp.diagnostic));
+        const QDir root(fixture_->temp.path());
+        QFile example(":/test-fixtures/openmp_matrix.cpp");
+        QVERIFY(example.open(QIODevice::ReadOnly));
+        QVERIFY(writeBytes(root.filePath("main.cpp"), example.readAll()));
+        auto manifest = candidateManifest();
+        manifest["formatVersion"] = 2;
+        auto implementation = manifest["implementations"].toArray().first().toObject();
+        implementation["technology"] = 1;
+        manifest["implementations"] = QJsonArray{implementation};
+        const auto path = root.filePath("experiment.json");
+        QVERIFY(writeBytes(path, QJsonDocument(manifest).toJson()));
+        QVERIFY2(fixture_->service->open(path, &fixture_->error), qPrintable(fixture_->error));
+
+        ExperimentWindow ui(*fixture_);
+        ui.execution.addBackend(std::make_unique<OpenMpBackend>());
+        ui.window.show();
+        ui.window.setPage(2);
+        auto *stop = ui.window.findChild<QPushButton *>("stopButton");
+        QString liveOutput;
+        bool cancellationPosted = false;
+        connect(&ui.execution, &ExecutionService::output, &ui.window, [&](const QString &text, int channel) {
+            if (channel != 0)
+                return;
+            liveOutput += text;
+            if (cancel && !cancellationPosted && liveOutput.contains("verification=OK")) {
+                cancellationPosted = true;
+                QTimer::singleShot(0, stop, &QPushButton::click);
+            }
+        });
+        RunConfiguration configuration;
+        configuration.openMpThreads = 2;
+        configuration.arguments.append(cancel ? "wait" : "fail");
+        QSignalSpy done(&ui.execution, &ExecutionService::finished);
+        QVERIFY(
+            ui.execution.start(*fixture_->service->current(), configuration, compiler_, &fixture_->error));
+        QTRY_COMPARE_WITH_TIMEOUT(done.size(), 1, 40000);
+        const auto result = qvariant_cast<RunResult>(done.first().first());
+        QCOMPARE(result.technology, Technology::OpenMP);
+        QCOMPARE(result.status, cancel ? ExecutionState::Cancelled : ExecutionState::Failed);
+        QVERIFY(liveOutput.contains("threads=2"));
+        QVERIFY(result.standardOutput.contains("verification=OK"));
+        QCOMPARE(result.samples.size(), 1);
+        QVERIFY(!result.samples.first().executionTimeMs);
+        QVERIFY(result.samples.first().processElapsedMs.value_or(0) > 0);
+        if (cancel) {
+            QVERIFY(cancellationPosted);
+            QVERIFY(!stop->isEnabled());
+        } else {
+            QCOMPARE(result.exitCode, 17);
+            QVERIFY(result.standardError.contains("Controlled OpenMP failure"));
+        }
+        const auto records = ui.history.list(result.experimentId);
+        QCOMPARE(records.size(), 1);
+        QCOMPARE(records.first().status, result.status);
+        QCOMPARE(records.first().configuration.openMpThreads.value_or(0), 2);
+        QVERIFY(!records.first().representativeTimeMs);
+    }
     void sequentialBaseline() {
         QFETCH(bool, hasBaseline);
         if (!compiler_.available)
