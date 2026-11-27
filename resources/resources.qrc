@@ -2,6 +2,7 @@
   <qresource prefix="/">
     <file>styles/light.qss</file>
     <file>examples/matrix_multiplication/sequential.cpp</file>
+    <file>cuda-cpu/parallellab_cuda_cpu.h</file>
     <file alias="defaults.json">../config/defaults.json</file>
   </qresource>
 </RCC>

@@ -1,6 +1,7 @@
 #include "execution/backends/MpiBackend.h"
 #include "execution/backends/OpenMpBackend.h"
 #include "execution/backends/SequentialBackend.h"
+#include "execution/cuda/CudaCpuTranslator.h"
 #include "services/EnvironmentService.h"
 #include "services/ExecutionService.h"
 #include "services/ExperimentService.h"
@@ -645,6 +646,76 @@ class ParallelLabTests : public QObject {
         QVERIFY(r->exitCode != 0);
         QVERIFY(!r->representativeTimeMs);
         QVERIFY(r->samples.isEmpty());
+    }
+    void cudaCpuTranslatesAndBuildsAuthorsExample() {
+        if (!compiler_.available)
+            QSKIP("GCC unavailable");
+        QFile input(":/test-fixtures/cuda_vector_add.cu");
+        QVERIFY(input.open(QIODevice::ReadOnly));
+        const auto original = QString::fromUtf8(input.readAll());
+        const CudaCpuTranslator translator;
+        QCOMPARE(translator.version(), QString("1.0"));
+        const auto generated = translator.translate(original);
+        QVERIFY2(generated.error.isEmpty(), qPrintable(generated.error));
+        QVERIFY(generated.source.contains("launchKernel(add, dim3(1), dim3(3), d_a, d_b, d_c)"));
+        QVERIFY(!generated.source.contains("__global__"));
+        QVERIFY(!generated.source.contains("<<<"));
+        QFile runtime(":/cuda-cpu/parallellab_cuda_cpu.h");
+        QVERIFY(runtime.open(QIODevice::ReadOnly));
+        const QDir path(fixture_->temp.path());
+        QVERIFY(writeBytes(path.filePath("parallellab_cuda_cpu.h"), runtime.readAll()));
+        QVERIFY(writeBytes(path.filePath("generated.cpp"), generated.source.toUtf8()));
+        ProcessRunner runner;
+        QSignalSpy done(&runner, &ProcessRunner::finished);
+        const auto binary = SequentialBackend::executableName();
+        const auto environment = toolchainEnvironment(compiler_.compilerPath);
+        QVERIFY(runner.start(compiler_.compilerPath, {"-std=c++17", "generated.cpp", "-o", binary},
+                             path.path(), 30000, environment));
+        QTRY_COMPARE_WITH_TIMEOUT(done.size(), 1, 38000);
+        const auto built = qvariant_cast<ProcessOutcome>(done.takeFirst().first());
+        QVERIFY2(built.exitCode == 0, built.standardError.constData());
+        QVERIFY(runner.start(path.filePath(binary), {}, path.path(), 10000, environment));
+        QTRY_COMPARE_WITH_TIMEOUT(done.size(), 1, 12000);
+        const auto executed = qvariant_cast<ProcessOutcome>(done.first().first());
+        QCOMPARE(executed.exitCode, 0);
+        QVERIFY(executed.standardOutput.contains("5 7 9"));
+    }
+    void cudaCpuPreservesCommentsAndLiterals() {
+        const CudaCpuTranslator translator;
+        const QString comment = "// __syncthreads <<< fake(data)>>>\n";
+        const QString literal = "const char *text = \"__shared__ <<< fake >>>\";\n";
+        const auto result = translator.translate(
+            comment + literal + "__global__ void k() {}\nint main() { k<<<dim3(2, 1), dim3(1, 3)>>>(); }");
+        QVERIFY2(result.error.isEmpty(), qPrintable(result.error));
+        QVERIFY(result.source.contains(comment));
+        QVERIFY(result.source.contains(literal));
+        QVERIFY(result.source.contains("launchKernel(k, dim3(dim3(2, 1)), dim3(dim3(1, 3)))"));
+    }
+    void cudaCpuRejectsUnsupportedCode_data() {
+        QTest::addColumn<QString>("code");
+        QTest::addColumn<QString>("diagnostic");
+        QTest::newRow("barrier") << QString("__global__ void k() { __syncthreads(); }")
+                                 << QString("__syncthreads");
+        QTest::newRow("shared") << QString("__global__ void k() { __shared__ int buffer[4]; }")
+                                << QString("__shared__");
+        QTest::newRow("event") << QString("int main(){ cudaEvent_t event; }") << QString("cudaEvent_t");
+        QTest::newRow("third-parameter")
+            << QString("__global__ void k() {}\nint main(){ k<<<1, 2, 3>>>(); }") << QString("Grid");
+        QTest::newRow("unfinished-launch")
+            << QString("__global__ void k() {}\nint main(){ k<<<1, 2(); }") << QString(">>>");
+        QTest::newRow("dynamic-launch")
+            << QString("__global__ void k() { k<<<1, 2>>>(); }") << QStringLiteral("из другого ядра");
+        QTest::newRow("cuda-header") << QString("#include <cuda_runtime_api.h>\n")
+                                     << QString("cuda_runtime_api.h");
+        QTest::newRow("atomic") << QString("__global__ void k(int *x) { atomicAdd(x, 1); }")
+                                << QString("atomicAdd");
+    }
+    void cudaCpuRejectsUnsupportedCode() {
+        QFETCH(QString, code);
+        QFETCH(QString, diagnostic);
+        const auto result = CudaCpuTranslator{}.translate(code);
+        QVERIFY(result.source.isEmpty());
+        QVERIFY2(result.error.contains(diagnostic), qPrintable(result.error));
     }
     void consoleShowsOutputBeforeProcessFinishes() {
         if (!compiler_.available)

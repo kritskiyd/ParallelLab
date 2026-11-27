@@ -6,6 +6,7 @@
 - [Требования к продукту](Requirements.md)
 - [Архитектура](Architecture.md)
 - [Локальный формат эксперимента](Experiment-Format.md)
+- [Поддерживаемое подмножество CUDA для CPU](CUDA-CPU.md)
 - [Журнал разработки](Development-Progress.md)
 - [Организация Scrum](Scrum-Process.md)
 - [Бэклог продукта](Product-Backlog.md)

@@ -6,6 +6,7 @@ HEADERS += $$PWD/domain/Models.h \
     $$PWD/execution/ProcessRunner.h $$PWD/execution/CompilerDetector.h \
     $$PWD/execution/IExecutionBackend.h $$PWD/execution/backends/SequentialBackend.h \
     $$PWD/execution/backends/OpenMpBackend.h $$PWD/execution/backends/MpiBackend.h \
+    $$PWD/execution/cuda/CudaCpuTranslator.h \
     $$PWD/platform/PlatformService.h $$PWD/services/RunHistoryService.h
 SOURCES += $$PWD/domain/Models.cpp \
     $$PWD/storage/DatabaseManager.cpp $$PWD/storage/ExperimentRepository.cpp $$PWD/storage/RunRepository.cpp \
@@ -13,4 +14,5 @@ SOURCES += $$PWD/domain/Models.cpp \
     $$PWD/execution/ProcessRunner.cpp $$PWD/execution/CompilerDetector.cpp \
     $$PWD/execution/backends/SequentialBackend.cpp $$PWD/execution/backends/OpenMpBackend.cpp \
     $$PWD/execution/backends/MpiBackend.cpp \
+    $$PWD/execution/cuda/CudaCpuTranslator.cpp \
     $$PWD/platform/PlatformService.cpp
