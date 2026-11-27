@@ -737,6 +737,61 @@ class ParallelLabTests : public QObject {
         QCOMPARE(good->status, ExecutionState::Completed);
         QCOMPARE(fixture_->runs.count(), 2);
     }
+    void changedSourceCannotRunPreviousBinary() {
+        if (!compiler_.available)
+            QSKIP("GCC unavailable");
+        QVERIFY(fixture_->create());
+        QVERIFY(fixture_->code("#include <cstdio>\nint main() { std::puts(\"first binary\"); }\n"));
+        const auto first = execute();
+        QVERIFY(first);
+        QCOMPARE(first->status, ExecutionState::Completed);
+        QVERIFY(first->standardOutput.contains("first binary"));
+        const auto oldBinary = QDir(first->sourceDirectory).filePath(SequentialBackend::executableName());
+        QVERIFY(QFileInfo::exists(oldBinary));
+
+        QVERIFY(fixture_->code("#error current-source-is-invalid\n"));
+        const auto failed = execute();
+        QVERIFY(failed);
+        QCOMPARE(failed->status, ExecutionState::Failed);
+        QVERIFY(failed->buildOutput.contains("current-source-is-invalid"));
+        QVERIFY(failed->standardOutput.isEmpty());
+        QVERIFY(failed->samples.isEmpty());
+        QVERIFY(!failed->representativeTimeMs);
+        QVERIFY(failed->sourceHash != first->sourceHash);
+        QVERIFY(failed->sourceDirectory != first->sourceDirectory);
+        QVERIFY(QFileInfo::exists(oldBinary));
+        QVERIFY(
+            !QFileInfo::exists(QDir(failed->sourceDirectory).filePath(SequentialBackend::executableName())));
+
+        const auto history = fixture_->runs.list(first->experimentId);
+        QCOMPARE(history.size(), 2);
+        QCOMPARE(history[0].id, failed->id);
+        QCOMPARE(history[0].status, ExecutionState::Failed);
+        QCOMPARE(history[1].id, first->id);
+        QCOMPARE(history[1].sourceHash, first->sourceHash);
+        QCOMPARE(history[1].standardOutput, first->standardOutput);
+    }
+    void missingCompilerPreventsRun() {
+        QVERIFY(fixture_->create());
+        ExperimentWindow ui(*fixture_);
+        ui.window.show();
+        ui.window.setPage(2);
+        auto *workspace = ui.window.findChild<WorkspaceWidget *>();
+        auto *runButton = workspace->findChild<QPushButton *>("runButton");
+        ui.environment.check(fixture_->temp.filePath("missing-compiler"));
+        QTRY_VERIFY_WITH_TIMEOUT(!ui.environment.checking(), 60000);
+        QVERIFY(workspace->hasValidRunParameters());
+        QVERIFY(!runButton->isEnabled());
+        QVERIFY(ui.environment.toolchain().diagnostic.contains(QStringLiteral("GCC не найден")));
+        QSignalSpy requested(workspace, &WorkspaceWidget::runRequested);
+        QTest::mouseClick(runButton, Qt::LeftButton);
+        QCOMPARE(requested.size(), 0);
+        QVERIFY(!ui.execution.start(*fixture_->service->current(), workspace->configuration(),
+                                    ui.environment.toolchain(), &fixture_->error));
+        QVERIFY(fixture_->error.contains(QStringLiteral("компилятор")));
+        QVERIFY(!QFileInfo::exists(fixture_->temp.filePath("runs")));
+        QCOMPARE(ui.history.count(), 0);
+    }
     void persistentResultsAfterDatabaseReopen() {
         if (!compiler_.available)
             QSKIP("GCC unavailable");
