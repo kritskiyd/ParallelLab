@@ -11,17 +11,17 @@ QProcessEnvironment toolchainEnvironment(const QString &compilerPath) {
 }
 ProcessRunner::ProcessRunner(QObject *parent) : QObject(parent) {
     timeout_.setSingleShot(true);
+    forceStop_.setSingleShot(true);
     connect(&timeout_, &QTimer::timeout, this, [this] { stop(true); });
+    connect(&forceStop_, &QTimer::timeout, this, &ProcessRunner::killTree);
     connect(&process_, &QProcess::started, this, [this] {
         outcome_.started = true;
         if (!tree_.attach(process_.processId())) {
             outcome_.error = QStringLiteral("Не удалось включить контроль дочерних процессов.");
             process_.kill();
         }
-        if (outcome_.cancelled || outcome_.timedOut) {
-            tree_.terminate(process_.processId());
-            process_.kill();
-        }
+        if (outcome_.cancelled || outcome_.timedOut)
+            killTree();
     });
     connect(&process_, &QProcess::readyReadStandardOutput, this, [this] { drain(false); });
     connect(&process_, &QProcess::readyReadStandardError, this, [this] { drain(true); });
@@ -36,17 +36,16 @@ ProcessRunner::ProcessRunner(QObject *parent) : QObject(parent) {
 ProcessRunner::~ProcessRunner() {
     disconnect(&process_, nullptr, this, nullptr);
     timeout_.stop();
-    if (active_) {
-        tree_.terminate(process_.processId());
-        process_.kill();
-    }
+    forceStop_.stop();
+    killTree();
 }
 bool ProcessRunner::start(const QString &program, const QStringList &arguments, const QString &directory,
-                          int timeoutMs, QProcessEnvironment environment) {
+                          int timeoutMs, QProcessEnvironment environment, int gracefulStopMs) {
     if (active_)
         return false;
     outcome_ = {};
     outputBytes_ = 0;
+    gracefulStopMs_ = gracefulStopMs;
     active_ = true;
     process_.setProgram(program);
     process_.setArguments(arguments);
@@ -81,6 +80,7 @@ void ProcessRunner::complete(int code, QProcess::ExitStatus status) {
     drain(false);
     drain(true);
     timeout_.stop();
+    forceStop_.stop();
     tree_.release();
     outcome_.exitCode = code;
     outcome_.crashed = status == QProcess::CrashExit;
@@ -89,12 +89,23 @@ void ProcessRunner::complete(int code, QProcess::ExitStatus status) {
     emit finished(outcome_);
 }
 void ProcessRunner::stop(bool timeout) {
-    if (!active_)
+    if (!active_ || outcome_.timedOut || outcome_.cancelled)
         return;
     if (timeout)
         outcome_.timedOut = true;
     else
         outcome_.cancelled = true;
+    timeout_.stop();
+    if (gracefulStopMs_ > 0 && process_.state() == QProcess::Running) {
+        forceStop_.start(gracefulStopMs_);
+        process_.terminate();
+    } else {
+        killTree();
+    }
+}
+void ProcessRunner::killTree() {
+    if (!active_)
+        return;
     tree_.terminate(process_.processId());
     process_.kill();
 }

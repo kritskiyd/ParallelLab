@@ -19,7 +19,8 @@ class ProcessRunner : public QObject {
     explicit ProcessRunner(QObject *parent = nullptr);
     ~ProcessRunner() override;
     bool start(const QString &program, const QStringList &arguments, const QString &directory, int timeoutMs,
-               QProcessEnvironment environment = QProcessEnvironment::systemEnvironment());
+               QProcessEnvironment environment = QProcessEnvironment::systemEnvironment(),
+               int gracefulStopMs = 0);
     bool busy() const { return active_; }
     void cancel();
   signals:
@@ -30,13 +31,16 @@ class ProcessRunner : public QObject {
     void drain(bool standardError);
     void complete(int code, QProcess::ExitStatus status);
     void stop(bool timeout);
+    void killTree();
     QProcess process_;
     QTimer timeout_;
+    QTimer forceStop_;
     QElapsedTimer elapsed_;
     ProcessTree tree_;
     ProcessOutcome outcome_;
     bool active_ = false;
     qsizetype outputBytes_ = 0;
+    int gracefulStopMs_ = 0;
     static constexpr qsizetype outputLimit_ = 256 * 1024;
 };
 } // namespace pl

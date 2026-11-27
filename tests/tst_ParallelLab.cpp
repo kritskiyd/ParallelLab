@@ -1623,6 +1623,61 @@ int main() {
         QCOMPARE(history.first().snapshot.toolVersions.value("mpiRuntime").toString(), toolchain.mpi.version);
         QVERIFY(!history.first().configuration.openMpThreads);
     }
+    void stopEndsBothMpiRanks() {
+        if (!compiler_.available || !compiler_.mpi.available || !compiler_.hasMpiBuildTools())
+            QSKIP("MPI runtime or build tools unavailable");
+        const QDir root(fixture_->temp.path());
+        QFile example(":/test-fixtures/mpi_matrix.cpp");
+        QVERIFY(example.open(QIODevice::ReadOnly));
+        QVERIFY(writeBytes(root.filePath("main.cpp"), example.readAll()));
+        auto manifest = candidateManifest();
+        manifest["formatVersion"] = 2;
+        auto implementation = manifest["implementations"].toArray().first().toObject();
+        implementation["technology"] = 2;
+        manifest["implementations"] = QJsonArray{implementation};
+        const auto path = root.filePath("experiment.json");
+        QVERIFY(writeBytes(path, QJsonDocument(manifest).toJson()));
+        QVERIFY2(fixture_->service->open(path, &fixture_->error), qPrintable(fixture_->error));
+
+        ExperimentWindow ui(*fixture_);
+        ui.execution.addBackend(std::make_unique<MpiBackend>());
+        ui.window.show();
+        ui.window.setPage(2);
+        auto *stop = ui.window.findChild<QPushButton *>("stopButton");
+        RunConfiguration configuration;
+        configuration.mpiProcesses = 2;
+        configuration.timeoutMs = 20000;
+        configuration.arguments.append("verify-stop");
+        QSignalSpy done(&ui.execution, &ExecutionService::finished);
+        QVERIFY(
+            ui.execution.start(*fixture_->service->current(), configuration, compiler_, &fixture_->error));
+        const QDir runs(root.filePath("runs"));
+        const auto folders = runs.entryList(QDir::Dirs | QDir::NoDotAndDotDot);
+        QCOMPARE(folders.size(), 1);
+        const QDir snapshot(runs.filePath(folders.first() + "/source"));
+        const auto checkRanks = snapshot.filePath("check-ranks.flag");
+        const auto releaseRanks = qScopeGuard([&] { writeBytes(checkRanks, "exit"); });
+        QTRY_VERIFY_WITH_TIMEOUT(QFileInfo::exists(snapshot.filePath("rank-0-ready")), 14000);
+        QTRY_VERIFY_WITH_TIMEOUT(QFileInfo::exists(snapshot.filePath("rank-1-ready")), 5000);
+        QVERIFY(stop->isEnabled());
+        QTest::mouseClick(stop, Qt::LeftButton);
+        QTRY_COMPARE_WITH_TIMEOUT(done.size(), 1, 15000);
+        const auto result = qvariant_cast<RunResult>(done.first().first());
+        QCOMPARE(result.status, ExecutionState::Cancelled);
+        QCOMPARE(result.samples.size(), 1);
+        QVERIFY(result.samples.first().processElapsedMs.value_or(0) > 0);
+        QVERIFY(!result.representativeTimeMs);
+        const auto records = ui.history.list(result.experimentId);
+        QCOMPARE(records.size(), 1);
+        QCOMPARE(records.first().snapshot.id, result.snapshot.id);
+        QCOMPARE(records.first().snapshot.toolVersions.value("mpiRuntime").toString(), compiler_.mpi.version);
+        QCOMPARE(records.first().configuration.mpiProcesses.value_or(0), 2);
+        QCOMPARE(records.first().status, ExecutionState::Cancelled);
+        QVERIFY(writeBytes(checkRanks, "exit"));
+        QTest::qWait(500);
+        QVERIFY(!QFileInfo::exists(snapshot.filePath("rank-0-survived")));
+        QVERIFY(!QFileInfo::exists(snapshot.filePath("rank-1-survived")));
+    }
     void sequentialBaseline() {
         QFETCH(bool, hasBaseline);
         if (!compiler_.available)

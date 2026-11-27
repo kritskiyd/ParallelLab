@@ -166,7 +166,12 @@ void ExecutionService::launch(const ProcessCommand &c, int timeoutMs) {
     auto environment = toolchainEnvironment(activeToolchain_.compilerPath);
     for (auto it = c.environmentOverrides.cbegin(); it != c.environmentOverrides.cend(); ++it)
         environment.insert(it.key(), it.value());
-    runner_.start(c.program, c.arguments, c.workingDirectory, timeoutMs, environment);
+    int gracefulStopMs = 0;
+#ifdef Q_OS_UNIX
+    if (!compiling && result_.technology == Technology::MPI)
+        gracefulStopMs = 3000;
+#endif
+    runner_.start(c.program, c.arguments, c.workingDirectory, timeoutMs, environment, gracefulStopMs);
 }
 void ExecutionService::runNext() {
     if (!busy())

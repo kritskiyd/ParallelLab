@@ -1,5 +1,10 @@
+#include <chrono>
+#include <fstream>
 #include <iostream>
 #include <mpi.h>
+#include <string>
+#include <string_view>
+#include <thread>
 
 int main(int argc, char **argv) {
     if (MPI_Init(&argc, &argv) != MPI_SUCCESS)
@@ -18,6 +23,14 @@ int main(int argc, char **argv) {
             for (int k = 0; k < n; ++k)
                 partial[row * n + col] += a[row][k] * b[k][col];
     MPI_Allreduce(partial, product, n * n, MPI_INT, MPI_SUM, MPI_COMM_WORLD);
+    if (argc > 2 && std::string_view(argv[2]) == "verify-stop") {
+        const auto rankPrefix = "rank-" + std::to_string(rank);
+        std::ofstream(rankPrefix + "-ready") << "ready";
+        while (!std::ifstream("check-ranks.flag").good())
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        std::ofstream(rankPrefix + "-survived") << "alive";
+        return 4;
+    }
     MPI_Finalize();
 
     for (int i = 0; i < n * n; ++i)
