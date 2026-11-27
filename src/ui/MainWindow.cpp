@@ -326,16 +326,27 @@ QWidget *MainWindow::makeResults() {
             lines.append(QStringLiteral("Потоки OpenMP: %1").arg(*r.configuration.openMpThreads));
         if (r.configuration.mpiProcesses)
             lines.append(QStringLiteral("Процессы MPI: %1").arg(*r.configuration.mpiProcesses));
+        const auto savedVersion = [&](const char *key, const QString &legacy = {}) {
+            const auto value = r.snapshot.toolVersions.value(QLatin1String(key)).toString(legacy);
+            return value.isEmpty() ? QStringLiteral("Неизвестно") : value;
+        };
         lines.append(QStringList{QStringLiteral("Аргументы: ") + r.configuration.arguments.join(" | "),
                                  QStringLiteral("Код завершения: %1").arg(r.exitCode),
-                                 QStringLiteral("\nКомпилятор: ") + r.compilerName, r.compilerVersion,
+                                 QStringLiteral("\nКомпилятор: ") + r.compilerName,
+                                 QStringLiteral("Версия GCC: ") + savedVersion("gcc", r.compilerVersion),
                                  QStringLiteral("Флаги: ") + r.compilerFlags.join(' '),
-                                 QStringLiteral("SHA-256 исходников: ") + r.sourceHash,
-                                 QStringLiteral("\nВычислительная система"),
-                                 QStringLiteral("Процессор: ") + r.snapshot.cpuModel,
-                                 QStringLiteral("Логических ядер: %1").arg(r.snapshot.logicalCores),
-                                 QStringLiteral("ОС: ") + r.snapshot.osName + " | " + r.snapshot.architecture,
-                                 QStringLiteral("\nОтдельные повторы")});
+                                 QStringLiteral("SHA-256 исходников: ") + r.sourceHash});
+        if (r.technology == Technology::OpenMP)
+            lines.append(QStringLiteral("Версия OpenMP: ") + savedVersion("openMp"));
+        if (r.technology == Technology::MPI)
+            lines.append(QStringLiteral("Версия MPI Runtime: ") + savedVersion("mpiRuntime"));
+        lines.append(QStringLiteral("\nСохранённые характеристики системы"));
+        lines.append(QStringLiteral("Снимок от: ") +
+                     (r.snapshot.capturedAt.isValid()
+                          ? r.snapshot.capturedAt.toLocalTime().toString(Qt::ISODate)
+                          : QStringLiteral("Неизвестно")));
+        lines.append(systemLines(r.snapshot));
+        lines.append(QStringLiteral("\nОтдельные повторы"));
         for (const auto &sample : r.samples) {
             QString duration = QStringLiteral("Нет измерения");
             if (sample.executionTimeMs)

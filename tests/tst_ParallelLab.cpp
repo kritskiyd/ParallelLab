@@ -995,6 +995,46 @@ int main() {
         QTest::newRow("current-schema") << false;
         QTest::newRow("migrate-v1") << true;
     }
+    void runsKeepIndependentSystemSnapshots() {
+        if (!compiler_.available)
+            QSKIP("GCC unavailable");
+        QVERIFY(fixture_->create());
+        const auto first = execute();
+        QVERIFY(first);
+        QCOMPARE(first->status, ExecutionState::Completed);
+        QVERIFY(!first->snapshot.id.isEmpty());
+        QVERIFY(first->snapshot.capturedAt.isValid());
+        QCOMPARE(first->snapshot.toolVersions.value("gcc").toString(), compiler_.compilerVersion);
+        const auto repeated = execute();
+        QVERIFY(repeated);
+        QCOMPARE(repeated->status, ExecutionState::Completed);
+        QVERIFY(first->snapshot.id != repeated->snapshot.id);
+
+        auto duplicate = *first;
+        duplicate.id = newId();
+        duplicate.snapshot.cpuModel = "different CPU name";
+        QVERIFY(!fixture_->runs.save(duplicate, &fixture_->error));
+        const auto saved = fixture_->runs.list(first->experimentId);
+        QCOMPARE(saved.size(), 2);
+        QCOMPARE(saved.last().snapshot.id, first->snapshot.id);
+        QCOMPARE(saved.last().snapshot.toJson(), first->snapshot.toJson());
+
+        auto legacy = *repeated;
+        legacy.id = newId();
+        legacy.createdAt = repeated->createdAt.addSecs(1);
+        legacy.snapshot = {};
+        legacy.snapshot.id = newId();
+        legacy.snapshot.capturedAt = legacy.createdAt;
+        legacy.compilerVersion.clear();
+        QVERIFY2(fixture_->runs.save(legacy, &fixture_->error), qPrintable(fixture_->error));
+        ExperimentWindow ui(*fixture_);
+        ui.window.setPage(3);
+        const auto details = ui.window.findChild<QPlainTextEdit *>("resultDetails")->toPlainText();
+        QVERIFY(details.contains(QStringLiteral("Версия GCC: Неизвестно")));
+        QVERIFY(details.contains(QStringLiteral("GPU: Неизвестно")));
+        QVERIFY(details.contains(QStringLiteral("NVIDIA GPU: Неизвестно")));
+        QVERIFY(details.contains(QStringLiteral("Оперативная память: Неизвестно")));
+    }
     void persistentResultsAfterDatabaseReopen() {
         QFETCH(bool, legacySchema);
         if (!compiler_.available)
@@ -1423,6 +1463,7 @@ int main() {
         QCOMPARE(history.size(), 1);
         QCOMPARE(history.first().technology, Technology::OpenMP);
         QCOMPARE(history.first().configuration.openMpThreads.value_or(0), 3);
+        QCOMPARE(history.first().snapshot.toolVersions.value("openMp").toString(), compiler_.openMp.version);
         QVERIFY(!history.first().configuration.mpiProcesses);
 
         auto withoutOpenMp = ui.environment.toolchain();
@@ -1579,6 +1620,7 @@ int main() {
         QCOMPARE(history.size(), 1);
         QCOMPARE(history.first().technology, Technology::MPI);
         QCOMPARE(history.first().configuration.mpiProcesses.value_or(0), 2);
+        QCOMPARE(history.first().snapshot.toolVersions.value("mpiRuntime").toString(), toolchain.mpi.version);
         QVERIFY(!history.first().configuration.openMpThreads);
     }
     void sequentialBaseline() {

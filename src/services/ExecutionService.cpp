@@ -86,6 +86,12 @@ bool ExecutionService::start(const Experiment &e, const RunConfiguration &c,
     if (selected->technology != Technology::MPI)
         result_.configuration.mpiProcesses.reset();
     result_.snapshot = captureSystem();
+    if (!toolchain.compilerVersion.isEmpty())
+        result_.snapshot.toolVersions["gcc"] = toolchain.compilerVersion;
+    if (selected->technology == Technology::OpenMP && !toolchain.openMp.version.isEmpty())
+        result_.snapshot.toolVersions["openMp"] = toolchain.openMp.version;
+    if (selected->technology == Technology::MPI && !toolchain.mpi.version.isEmpty())
+        result_.snapshot.toolVersions["mpiRuntime"] = toolchain.mpi.version;
     result_.createdAt = QDateTime::currentDateTimeUtc();
     result_.compilerVersion = toolchain.compilerVersion;
     result_.compilerFlags = backend->compilerFlags();

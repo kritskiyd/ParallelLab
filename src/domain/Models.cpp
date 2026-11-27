@@ -80,6 +80,8 @@ QJsonObject SystemSnapshot::toJson() const {
         o["ramBytes"] = static_cast<double>(*ramBytes);
     if (nvidiaGpuDetected)
         o["nvidiaGpuDetected"] = *nvidiaGpuDetected;
+    if (!toolVersions.isEmpty())
+        o["toolVersions"] = toolVersions;
     return o;
 }
 } // namespace pl
