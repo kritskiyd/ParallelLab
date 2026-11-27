@@ -50,6 +50,7 @@ class WorkspaceWidget : public QWidget {
     void selectImplementation(Technology technology);
     void showImplementation(const std::optional<QString> &firstSourceText);
     bool saveEditor(CodeEditor &editor);
+    void previewCudaTranslation();
     void clearOutput();
     void updateRunAvailability();
     void switchExperiment(const QString &id);
@@ -69,9 +70,10 @@ class WorkspaceWidget : public QWidget {
     QLineEdit *size_, *repeats_, *arguments_, *openMpThreads_, *mpiProcesses_;
     QLabel *title_, *status_, *technologyLabel_, *sizeError_, *repetitionsError_;
     QLabel *openMpThreadsError_, *mpiProcessesError_;
-    QPushButton *run_, *stop_;
+    QPushButton *run_, *stop_, *cudaPreview_;
     bool outputTruncated_ = false;
     bool backendAvailable_ = false;
+    bool translating_ = false;
     int outputCharacters_ = 0;
     ExecutionState shownState_ = ExecutionState::Idle;
 };

@@ -1,21 +1,31 @@
 #include "WorkspaceWidget.h"
+#include "execution/cuda/CudaCpuTranslator.h"
 #include <QComboBox>
+#include <QCryptographicHash>
+#include <QDialog>
+#include <QDialogButtonBox>
+#include <QFile>
 #include <QFileInfo>
 #include <QFormLayout>
+#include <QFutureWatcher>
 #include <QHeaderView>
 #include <QLabel>
 #include <QLineEdit>
 #include <QMessageBox>
 #include <QProcess>
 #include <QPushButton>
+#include <QSaveFile>
 #include <QShortcut>
 #include <QSpinBox>
 #include <QSplitter>
 #include <QStackedWidget>
 #include <QStyle>
 #include <QTabWidget>
+#include <QTemporaryDir>
 #include <QTreeWidget>
 #include <QVBoxLayout>
+#include <QtConcurrentRun>
+#include <memory>
 namespace pl {
 WorkspaceWidget::WorkspaceWidget(ExperimentService &experiments, QWidget *parent)
     : QWidget(parent), experiments_(experiments) {
@@ -77,6 +87,10 @@ WorkspaceWidget::WorkspaceWidget(ExperimentService &experiments, QWidget *parent
     batch->setEnabled(false);
     batch->setToolTip(QStringLiteral("Серии конфигураций появятся в следующей итерации."));
     toolbar->addWidget(batch);
+    cudaPreview_ = new QPushButton(QStringLiteral("Сгенерировать C++17"));
+    cudaPreview_->setObjectName("cudaPreviewButton");
+    connect(cudaPreview_, &QPushButton::clicked, this, &WorkspaceWidget::previewCudaTranslation);
+    toolbar->addWidget(cudaPreview_);
     stop_ = new QPushButton(style()->standardIcon(QStyle::SP_MediaStop), QStringLiteral("Остановить"));
     stop_->setObjectName("stopButton");
     stop_->setEnabled(false);
@@ -411,6 +425,104 @@ bool WorkspaceWidget::saveEditor(CodeEditor &editor) {
     editor.document()->setModified(false);
     return true;
 }
+void WorkspaceWidget::previewCudaTranslation() {
+    const auto *implementation = selectedImplementation();
+    if (!implementation || implementation->technology != Technology::CudaTranslator || translating_)
+        return;
+    const auto showError = [this](const QString &text) {
+        auto *message = new QMessageBox(QMessageBox::Warning, QStringLiteral("Трансляция CUDA"), text,
+                                        QMessageBox::Ok, this);
+        message->setTextFormat(Qt::PlainText);
+        message->setAttribute(Qt::WA_DeleteOnClose);
+        message->open();
+    };
+    auto *editor = qobject_cast<CodeEditor *>(editors_->currentWidget());
+    QString relative = editor ? editor->property("relativePath").toString() : QString{};
+    if (!relative.endsWith(".cu", Qt::CaseInsensitive)) {
+        relative.clear();
+        for (const auto &file : implementation->sourceFiles)
+            if (file.endsWith(".cu", Qt::CaseInsensitive)) {
+                relative = file;
+                break;
+            }
+    }
+    if (relative.isEmpty()) {
+        showError(QStringLiteral("В реализации нет исходного файла .cu."));
+        return;
+    }
+    QString error;
+    const bool fromEditor =
+        editor && editor->property("relativePath").toString() == relative && editor->document()->isModified();
+    const auto source = fromEditor ? editor->toPlainText() : experiments_.readSource(relative, &error);
+    if (!error.isEmpty()) {
+        showError(error);
+        return;
+    }
+    const auto revision = QCryptographicHash::hash(source.toUtf8(), QCryptographicHash::Sha256).toHex();
+    const auto experimentId = experimentId_;
+    const auto implementationId = implementation->id;
+    auto *watcher = new QFutureWatcher<CudaTranslation>(this);
+    translating_ = true;
+    updateRunAvailability();
+    connect(watcher, &QFutureWatcher<CudaTranslation>::finished, this,
+            [this, watcher, showError, relative, revision, experimentId, implementationId, fromEditor] {
+                const auto result = watcher->result();
+                watcher->deleteLater();
+                translating_ = false;
+                updateRunAvailability();
+                const auto *active = selectedImplementation();
+                if (experimentId_ != experimentId || !active || active->id != implementationId)
+                    return;
+                if (!result.error.isEmpty()) {
+                    showError(result.error);
+                    return;
+                }
+                const auto directory = std::make_shared<QTemporaryDir>();
+                if (!directory->isValid()) {
+                    showError(QStringLiteral("Не удалось создать каталог просмотра C++17."));
+                    return;
+                }
+                const auto path = directory->filePath("generated.cpp");
+                QSaveFile generated(path);
+                const auto bytes = result.source.toUtf8();
+                QFile header(":/cuda-cpu/parallellab_cuda_cpu.h");
+                const auto headerBytes = header.open(QIODevice::ReadOnly) ? header.readAll() : QByteArray{};
+                QSaveFile runtime(directory->filePath("parallellab_cuda_cpu.h"));
+                if (!generated.open(QIODevice::WriteOnly) || generated.write(bytes) != bytes.size() ||
+                    !generated.commit() || headerBytes.isEmpty() || !runtime.open(QIODevice::WriteOnly) ||
+                    runtime.write(headerBytes) != headerBytes.size() || !runtime.commit()) {
+                    showError(QStringLiteral("Не удалось записать сгенерированный файл C++17."));
+                    return;
+                }
+                auto *dialog = new QDialog(this);
+                dialog->setObjectName("cudaTranslationDialog");
+                dialog->setProperty("generatedFile", path);
+                dialog->setWindowTitle(QStringLiteral("C++17 для CUDA-транслятора / CPU"));
+                dialog->resize(820, 570);
+                dialog->setAttribute(Qt::WA_DeleteOnClose);
+                connect(dialog, &QObject::destroyed, this, [directory] {});
+                auto *layout = new QVBoxLayout(dialog);
+                auto *origin = new QLabel(
+                    QStringLiteral("Исходник: %1%2\nSHA-256: %3\nФайл C++17: %4")
+                        .arg(relative, fromEditor ? QStringLiteral(" (буфер редактора)") : QString{},
+                             QString::fromLatin1(revision), path));
+                origin->setObjectName("cudaTranslationOrigin");
+                origin->setTextFormat(Qt::PlainText);
+                origin->setTextInteractionFlags(Qt::TextSelectableByMouse);
+                origin->setWordWrap(true);
+                layout->addWidget(origin);
+                auto *generatedEditor = new CodeEditor;
+                generatedEditor->setObjectName("translatedCode");
+                generatedEditor->setPlainText(result.source);
+                generatedEditor->setReadOnly(true);
+                layout->addWidget(generatedEditor, 1);
+                auto *buttons = new QDialogButtonBox(QDialogButtonBox::Close);
+                connect(buttons, &QDialogButtonBox::rejected, dialog, &QDialog::reject);
+                layout->addWidget(buttons);
+                dialog->open();
+            });
+    watcher->setFuture(QtConcurrent::run([source] { return CudaCpuTranslator{}.translate(source); }));
+}
 bool WorkspaceWidget::confirmLeave() {
     if (!hasChanges())
         return true;
@@ -448,6 +560,9 @@ void WorkspaceWidget::updateRunAvailability() {
     runForm_->setRowVisible(mpiProcesses_, mpiSelected);
     runForm_->setRowVisible(mpiProcessesError_, mpiSelected && !validParallelism);
     const bool busy = shownState_ == ExecutionState::Compiling || shownState_ == ExecutionState::Running;
+    const bool cudaSelected = technology_ == Technology::CudaTranslator && selectedImplementation();
+    cudaPreview_->setVisible(cudaSelected);
+    cudaPreview_->setEnabled(cudaSelected && !busy && !translating_);
     run_->setEnabled(!busy && backendAvailable_ && selectedImplementation() && parameters.hasValidSize() &&
                      parameters.hasValidRepetitions() && validParallelism);
 }

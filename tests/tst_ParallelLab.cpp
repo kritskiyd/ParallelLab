@@ -11,6 +11,7 @@
 #include "ui/experiments/ExperimentDialog.h"
 #include "ui/workspace/WorkspaceWidget.h"
 #include <QComboBox>
+#include <QCryptographicHash>
 #include <QDialogButtonBox>
 #include <QDir>
 #include <QFile>
@@ -716,6 +717,61 @@ class ParallelLabTests : public QObject {
         const auto result = CudaCpuTranslator{}.translate(code);
         QVERIFY(result.source.isEmpty());
         QVERIFY2(result.error.contains(diagnostic), qPrintable(result.error));
+    }
+    void cudaPreviewBindsToSourceRevisionAndDropsFailures() {
+        const QDir root(fixture_->temp.path());
+        QFile sample(":/test-fixtures/cuda_vector_add.cu");
+        QVERIFY(sample.open(QIODevice::ReadOnly));
+        const auto original = sample.readAll();
+        QVERIFY(writeBytes(root.filePath("kernel.cu"), original));
+        auto manifest = candidateManifest();
+        manifest["formatVersion"] = 2;
+        auto implementation = manifest["implementations"].toArray().first().toObject();
+        implementation["technology"] = 3;
+        implementation["sourceFiles"] = QJsonArray{"kernel.cu"};
+        manifest["implementations"] = QJsonArray{implementation};
+        const auto path = root.filePath("experiment.json");
+        QVERIFY(writeBytes(path, QJsonDocument(manifest).toJson()));
+        QVERIFY2(fixture_->service->open(path, &fixture_->error), qPrintable(fixture_->error));
+
+        ExperimentWindow ui(*fixture_);
+        ui.window.show();
+        ui.window.setPage(2);
+        auto *preview = ui.window.findChild<QPushButton *>("cudaPreviewButton");
+        QVERIFY(preview && preview->isVisible() && preview->isEnabled());
+        QTest::mouseClick(preview, Qt::LeftButton);
+        const auto dialog = [&] { return ui.window.findChild<QDialog *>("cudaTranslationDialog"); };
+        QTRY_VERIFY_WITH_TIMEOUT(dialog() != nullptr, 8000);
+        auto *text = dialog()->findChild<CodeEditor *>("translatedCode");
+        QVERIFY(text && text->isReadOnly());
+        QVERIFY(text->toPlainText().contains("launchKernel(add, dim3(1), dim3(3)"));
+        auto *origin = dialog()->findChild<QLabel *>("cudaTranslationOrigin");
+        const auto hash = QCryptographicHash::hash(original, QCryptographicHash::Sha256).toHex();
+        QVERIFY(origin && origin->text().contains(QString::fromLatin1(hash)));
+        QVERIFY(origin->text().contains("kernel.cu"));
+        QFile generated(dialog()->property("generatedFile").toString());
+        QVERIFY(generated.open(QIODevice::ReadOnly));
+        const auto saved = QString::fromUtf8(generated.readAll());
+        QVERIFY(saved.contains("launchKernel(add"));
+        generated.close();
+        dialog()->close();
+        QTRY_VERIFY(dialog() == nullptr);
+
+        auto *editor = ui.window.findChild<CodeEditor *>("codeEditor");
+        QVERIFY(editor);
+        editor->appendPlainText("__shared__ int unsupported[2];");
+        const auto draft = editor->toPlainText();
+        QCOMPARE(editor->document()->isModified(), true);
+        QTest::mouseClick(preview, Qt::LeftButton);
+        const auto warning = [&] { return ui.window.findChild<QMessageBox *>(); };
+        QTRY_VERIFY_WITH_TIMEOUT(warning() != nullptr, 8000);
+        QVERIFY(warning()->text().contains("__shared__"));
+        QVERIFY(dialog() == nullptr);
+        QCOMPARE(editor->toPlainText(), draft);
+        QFile originalFile(root.filePath("kernel.cu"));
+        QVERIFY(originalFile.open(QIODevice::ReadOnly));
+        QCOMPARE(originalFile.readAll(), original);
+        warning()->accept();
     }
     void consoleShowsOutputBeforeProcessFinishes() {
         if (!compiler_.available)
