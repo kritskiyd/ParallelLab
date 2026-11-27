@@ -1,0 +1,38 @@
+name: parallellab
+
+x-build-service: &build-service
+  image: parallellab-build:ubuntu26.04
+  build:
+    context: .
+    dockerfile: docker/Dockerfile
+    args:
+      BUILD_UID: ${PARALLELLAB_UID:-10001}
+      BUILD_GID: ${PARALLELLAB_GID:-10001}
+  init: true
+  read_only: true
+  network_mode: none
+  cap_drop: [ALL]
+  security_opt: [no-new-privileges:true]
+  cpus: ${PARALLELLAB_CPUS:-4.0}
+  mem_limit: ${PARALLELLAB_MEMORY:-4g}
+  pids_limit: 512
+  tmpfs:
+    - /tmp:rw,exec,nosuid,nodev,size=512m,mode=1777
+  environment:
+    PARALLELLAB_JOBS: ${PARALLELLAB_JOBS:-4}
+  volumes:
+    - build-cache:/work
+    - type: bind
+      source: ./build/docker-artifacts
+      target: /artifacts
+
+services:
+  builder:
+    <<: *build-service
+    command: [build]
+  test:
+    <<: *build-service
+    command: [test]
+
+volumes:
+  build-cache:

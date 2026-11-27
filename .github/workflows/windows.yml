@@ -1,0 +1,41 @@
+name: Windows qmake
+on: [push, pull_request, workflow_dispatch]
+permissions:
+  contents: read
+jobs:
+  build-and-test:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: jurplel/install-qt-action@v4
+        with:
+          version: '6.8.3'
+          host: windows
+          target: desktop
+          arch: win64_mingw
+          tools: 'tools_mingw1310'
+          cache: true
+      - name: Configure compiler
+        shell: pwsh
+        run: |
+          $compiler = (Get-Command g++.exe -ErrorAction Stop).Source
+          $make = (Get-Command mingw32-make.exe -ErrorAction Stop).Source
+          & $compiler --version
+          & $make --version
+          "PARALLELLAB_TEST_COMPILER=$compiler" | Out-File -FilePath $env:GITHUB_ENV -Append
+      - name: Build application
+        shell: cmd
+        run: scripts\build-windows.bat release
+      - name: Build and run tests
+        shell: cmd
+        run: |
+          mkdir build\tests
+          cd build\tests
+          qmake ..\..\tests\tests.pro CONFIG+=release CONFIG-=debug
+          mingw32-make -j4
+          bin\ParallelLabTests.exe -o results.txt,txt
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: windows-test-results
+          path: build/tests/results.txt

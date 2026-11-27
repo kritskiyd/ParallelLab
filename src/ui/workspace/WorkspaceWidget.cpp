@@ -1,0 +1,374 @@
+#include "WorkspaceWidget.h"
+#include <QComboBox>
+#include <QFileInfo>
+#include <QFormLayout>
+#include <QHeaderView>
+#include <QLabel>
+#include <QLineEdit>
+#include <QMessageBox>
+#include <QProcess>
+#include <QPushButton>
+#include <QShortcut>
+#include <QSpinBox>
+#include <QSplitter>
+#include <QStackedWidget>
+#include <QStyle>
+#include <QTabWidget>
+#include <QTreeWidget>
+#include <QVBoxLayout>
+namespace pl {
+WorkspaceWidget::WorkspaceWidget(ExperimentService &experiments, QWidget *parent)
+    : QWidget(parent), experiments_(experiments) {
+    setObjectName("workspacePage");
+    auto *root = new QVBoxLayout(this);
+    root->setContentsMargins(0, 0, 0, 0);
+    content_ = new QStackedWidget;
+    root->addWidget(content_);
+
+    emptyPage_ = new QWidget;
+    emptyPage_->setObjectName("emptyWorkspace");
+    auto *emptyLayout = new QVBoxLayout(emptyPage_);
+    emptyLayout->addStretch();
+    auto *emptyTitle = new QLabel(QStringLiteral("Эксперимент не открыт"));
+    emptyTitle->setObjectName("pageTitle");
+    emptyLayout->addWidget(emptyTitle, 0, Qt::AlignHCenter);
+    auto *emptyHint =
+        new QLabel(QStringLiteral("Создайте эксперимент или откройте сохранённый, чтобы работать с кодом."));
+    emptyHint->setObjectName("mutedLabel");
+    emptyHint->setWordWrap(true);
+    emptyHint->setAlignment(Qt::AlignCenter);
+    emptyLayout->addWidget(emptyHint);
+    auto *actions = new QHBoxLayout;
+    actions->addStretch();
+    auto *create = new QPushButton(QStringLiteral("Новый эксперимент"));
+    create->setObjectName("primaryButton");
+    connect(create, &QPushButton::clicked, this, &WorkspaceWidget::createExperimentRequested);
+    actions->addWidget(create);
+    auto *open = new QPushButton(QStringLiteral("Открыть эксперимент"));
+    open->setObjectName("openFromEmptyWorkspaceButton");
+    connect(open, &QPushButton::clicked, this, &WorkspaceWidget::openExperimentRequested);
+    actions->addWidget(open);
+    actions->addStretch();
+    emptyLayout->addLayout(actions);
+    emptyLayout->addStretch();
+    content_->addWidget(emptyPage_);
+
+    editorPage_ = new QWidget;
+    content_->addWidget(editorPage_);
+    auto *layout = new QVBoxLayout(editorPage_);
+    layout->setContentsMargins(16, 12, 16, 12);
+    auto *toolbar = new QHBoxLayout;
+    title_ = new QLabel;
+    title_->setTextFormat(Qt::PlainText);
+    title_->setObjectName("sectionTitle");
+    title_->setMinimumWidth(0);
+    title_->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
+    toolbar->addWidget(title_, 1);
+    auto *save =
+        new QPushButton(style()->standardIcon(QStyle::SP_DialogSaveButton), QStringLiteral("Сохранить"));
+    save->setToolTip(QStringLiteral("Сохранить все исходники (Ctrl+S)"));
+    connect(save, &QPushButton::clicked, this, [this] { saveAll(); });
+    toolbar->addWidget(save);
+    auto *closeExperiment = new QPushButton(QStringLiteral("Закрыть эксперимент"));
+    closeExperiment->setObjectName("closeExperimentButton");
+    connect(closeExperiment, &QPushButton::clicked, this, &WorkspaceWidget::closeExperimentRequested);
+    toolbar->addWidget(closeExperiment);
+    auto *batch = new QPushButton(QStringLiteral("Серия"));
+    batch->setEnabled(false);
+    batch->setToolTip(QStringLiteral("Серии конфигураций появятся в следующей итерации."));
+    toolbar->addWidget(batch);
+    stop_ = new QPushButton(style()->standardIcon(QStyle::SP_MediaStop), QStringLiteral("Остановить"));
+    stop_->setEnabled(false);
+    toolbar->addWidget(stop_);
+    connect(stop_, &QPushButton::clicked, this, &WorkspaceWidget::stopRequested);
+    run_ = new QPushButton(style()->standardIcon(QStyle::SP_MediaPlay), QStringLiteral("Запустить"));
+    run_->setObjectName("runButton");
+    run_->setEnabled(false);
+    toolbar->addWidget(run_);
+    connect(run_, &QPushButton::clicked, this, &WorkspaceWidget::runRequested);
+    layout->addLayout(toolbar);
+    auto *vertical = new QSplitter(Qt::Vertical);
+    auto *horizontal = new QSplitter(Qt::Horizontal);
+    files_ = new QTreeWidget;
+    files_->setHeaderLabel(QStringLiteral("Файлы эксперимента"));
+    files_->setMinimumWidth(150);
+    files_->setMaximumWidth(320);
+    files_->setObjectName("fileTree");
+    editors_ = new QTabWidget;
+    editors_->setObjectName("editorTabs");
+    editors_->setDocumentMode(true);
+    editors_->setTabsClosable(true);
+    editors_->setMinimumWidth(300);
+    connect(files_, &QTreeWidget::itemActivated, this, [this](QTreeWidgetItem *item, int) {
+        const auto path = item->data(0, Qt::UserRole).toString();
+        if (!path.isEmpty())
+            openFile(path);
+    });
+    connect(editors_, &QTabWidget::tabCloseRequested, this, [this](int index) {
+        auto *editor = qobject_cast<CodeEditor *>(editors_->widget(index));
+        if (editor->document()->isModified()) {
+            const auto answer =
+                QMessageBox::question(this, QStringLiteral("Несохранённый файл"),
+                                      QStringLiteral("Сохранить изменения перед закрытием?"),
+                                      QMessageBox::Save | QMessageBox::Discard | QMessageBox::Cancel);
+            if (answer == QMessageBox::Cancel)
+                return;
+            if (answer == QMessageBox::Save) {
+                QString error;
+                if (!experiments_.saveSource(editor->property("relativePath").toString(),
+                                             editor->toPlainText(), &error)) {
+                    QMessageBox::warning(this, QStringLiteral("Сохранение"), error);
+                    return;
+                }
+            }
+        }
+        editors_->removeTab(index);
+        editor->deleteLater();
+        emit dirtyChanged();
+    });
+    auto *settings = new QWidget;
+    settings->setObjectName("runSettings");
+    settings->setMinimumWidth(210);
+    settings->setMaximumWidth(290);
+    auto *right = new QVBoxLayout(settings);
+    auto *heading = new QLabel(QStringLiteral("Параметры запуска"));
+    heading->setObjectName("sectionTitle");
+    right->addWidget(heading);
+    auto *form = new QFormLayout;
+    form->setRowWrapPolicy(QFormLayout::WrapAllRows);
+    auto *tech = new QComboBox;
+    tech->addItem("Sequential C++");
+    form->addRow(QStringLiteral("Технология"), tech);
+    size_ = new QSpinBox;
+    size_->setObjectName("problemSize");
+    size_->setRange(1, 4096);
+    size_->setValue(100);
+    form->addRow(QStringLiteral("Размер матрицы N"), size_);
+    repeats_ = new QSpinBox;
+    repeats_->setRange(1, 30);
+    repeats_->setValue(1);
+    form->addRow(QStringLiteral("Повторы"), repeats_);
+    timeout_ = new QSpinBox;
+    timeout_->setRange(1, 300);
+    timeout_->setValue(10);
+    timeout_->setSuffix(QStringLiteral(" с"));
+    form->addRow(QStringLiteral("Тайм-аут процесса"), timeout_);
+    arguments_ = new QLineEdit;
+    arguments_->setObjectName("runArguments");
+    arguments_->setMaxLength(8192);
+    arguments_->setToolTip(
+        QStringLiteral("Аргументы после N. Для значений с пробелами используйте двойные кавычки."));
+    form->addRow(QStringLiteral("Дополнительные аргументы"), arguments_);
+    right->addLayout(form);
+    auto *measurement = new QLabel(QStringLiteral("Wall-clock process time\nМедиана успешных повторов"));
+    measurement->setObjectName("mutedLabel");
+    measurement->setWordWrap(true);
+    right->addWidget(measurement);
+    right->addStretch();
+    horizontal->addWidget(files_);
+    horizontal->addWidget(editors_);
+    horizontal->addWidget(settings);
+    horizontal->setStretchFactor(1, 1);
+    horizontal->setSizes({175, 650, 230});
+    auto *consolePanel = new QWidget;
+    auto *consoleLayout = new QVBoxLayout(consolePanel);
+    consoleLayout->setContentsMargins(0, 0, 0, 0);
+    auto *clearRow = new QHBoxLayout;
+    clearRow->addStretch();
+    auto *clear =
+        new QPushButton(style()->standardIcon(QStyle::SP_DialogResetButton), QStringLiteral("Очистить"));
+    clearRow->addWidget(clear);
+    consoleLayout->addLayout(clearRow);
+    consoleTabs_ = new QTabWidget;
+    consoleTabs_->setObjectName("consoleTabs");
+    for (const QString &name : {QStringLiteral("Консоль"), QStringLiteral("Ошибки"), QStringLiteral("Сборка"),
+                                QStringLiteral("Результаты")}) {
+        auto *console = new QPlainTextEdit;
+        console->setReadOnly(true);
+        console->setMaximumBlockCount(2500);
+        console->setObjectName(name == QStringLiteral("Ошибки") ? "errorConsole" : "console");
+        consoles_.append(console);
+        consoleTabs_->addTab(console, name);
+    }
+    connect(clear, &QPushButton::clicked, this, &WorkspaceWidget::clearOutput);
+    consoleLayout->addWidget(consoleTabs_);
+    vertical->addWidget(horizontal);
+    vertical->addWidget(consolePanel);
+    vertical->setStretchFactor(0, 3);
+    vertical->setStretchFactor(1, 1);
+    vertical->setSizes({480, 180});
+    layout->addWidget(vertical);
+    status_ = new QLabel(QStringLiteral("UTF-8  |  C++20  |  Sequential C++"));
+    status_->setObjectName("mutedLabel");
+    layout->addWidget(status_);
+    auto *shortcut = new QShortcut(QKeySequence::Save, this);
+    connect(shortcut, &QShortcut::activated, this, [this] { saveAll(); });
+}
+void WorkspaceWidget::openFile(const QString &relative, const std::optional<QString> &preparedText) {
+    for (int i = 0; i < editors_->count(); ++i)
+        if (editors_->widget(i)->property("relativePath").toString() == relative) {
+            editors_->setCurrentIndex(i);
+            return;
+        }
+    QString error;
+    const QString text = preparedText ? *preparedText : experiments_.readSource(relative, &error);
+    if (!error.isEmpty()) {
+        QMessageBox::warning(this, QStringLiteral("Открытие файла"), error);
+        return;
+    }
+    auto *editor = new CodeEditor;
+    editor->setObjectName("codeEditor");
+    editor->setProperty("relativePath", relative);
+    editor->setPlainText(text);
+    editor->document()->setModified(false);
+    const int index = editors_->addTab(editor, QFileInfo(relative).fileName());
+    editors_->setCurrentIndex(index);
+    editors_->setTabToolTip(index, relative);
+    connect(editor->document(), &QTextDocument::modificationChanged, this,
+            [this, editor, relative](bool modified) {
+                const int i = editors_->indexOf(editor);
+                if (i >= 0)
+                    editors_->setTabText(i, QFileInfo(relative).fileName() + (modified ? " *" : ""));
+                emit dirtyChanged();
+            });
+}
+void WorkspaceWidget::refresh(const std::optional<QString> &firstSourceText) {
+    const auto &current = experiments_.current();
+    switchExperiment(current ? current->id : QString{});
+    while (editors_->count()) {
+        auto *editor = qobject_cast<CodeEditor *>(editors_->widget(0));
+        editors_->removeTab(0);
+        editor->document()->disconnect(this);
+        editor->deleteLater();
+    }
+    files_->clear();
+    content_->setCurrentWidget(current ? editorPage_ : emptyPage_);
+    if (!current)
+        return;
+    const auto &e = *current;
+    title_->setText(e.name);
+    title_->setToolTip(e.name);
+    for (const auto &implementation : e.implementations) {
+        auto *group = new QTreeWidgetItem(files_, {technologyName(implementation.technology)});
+        for (const auto &relative : implementation.sourceFiles) {
+            auto *item = new QTreeWidgetItem(group, {QFileInfo(relative).fileName()});
+            item->setData(0, Qt::UserRole, relative);
+            item->setToolTip(0, relative);
+        }
+    }
+    files_->expandAll();
+    openFile(e.implementations[0].sourceFiles[0], firstSourceText);
+}
+void WorkspaceWidget::switchExperiment(const QString &id) {
+    if (experimentId_ == id)
+        return;
+    if (!experimentId_.isEmpty())
+        runDrafts_.insert(experimentId_, {configuration(), arguments_->text()});
+    experimentId_ = id;
+    const auto draft = runDrafts_.value(id);
+    size_->setValue(draft.configuration.size);
+    repeats_->setValue(draft.configuration.repetitions);
+    timeout_->setValue(draft.configuration.timeoutMs / 1000);
+    arguments_->setText(draft.argumentText);
+    clearOutput();
+    consoleTabs_->setCurrentIndex(0);
+    shownState_ = ExecutionState::Idle;
+}
+void WorkspaceWidget::clearOutput() {
+    for (auto *console : consoles_)
+        console->clear();
+    outputCharacters_ = 0;
+    outputTruncated_ = false;
+}
+bool WorkspaceWidget::hasChanges() const {
+    for (int i = 0; i < editors_->count(); ++i)
+        if (qobject_cast<CodeEditor *>(editors_->widget(i))->document()->isModified())
+            return true;
+    return false;
+}
+bool WorkspaceWidget::saveAll() {
+    for (int i = 0; i < editors_->count(); ++i) {
+        auto *editor = qobject_cast<CodeEditor *>(editors_->widget(i));
+        if (!editor->document()->isModified())
+            continue;
+        QString error;
+        if (!experiments_.saveSource(editor->property("relativePath").toString(), editor->toPlainText(),
+                                     &error)) {
+            QMessageBox::warning(this, QStringLiteral("Сохранение"), error);
+            return false;
+        }
+        editor->document()->setModified(false);
+    }
+    emit dirtyChanged();
+    return true;
+}
+bool WorkspaceWidget::confirmLeave() {
+    if (!hasChanges())
+        return true;
+    const auto answer = QMessageBox::question(this, QStringLiteral("Несохранённые изменения"),
+                                              QStringLiteral("Сохранить исходные файлы?"),
+                                              QMessageBox::Save | QMessageBox::Discard | QMessageBox::Cancel);
+    return answer == QMessageBox::Save ? saveAll() : answer == QMessageBox::Discard;
+}
+RunConfiguration WorkspaceWidget::configuration() const {
+    RunConfiguration c;
+    c.size = size_->value();
+    c.repetitions = repeats_->value();
+    c.timeoutMs = timeout_->value() * 1000;
+    c.arguments = QProcess::splitCommand(arguments_->text());
+    return c;
+}
+void WorkspaceWidget::appendOutput(const QString &text, int channel) {
+    if (outputCharacters_ >= 256 * 1024) {
+        if (!outputTruncated_) {
+            consoles_[channel]->appendPlainText(QStringLiteral("Вывод интерфейса усечён: лимит 256 КиБ."));
+            outputTruncated_ = true;
+        }
+        return;
+    }
+    const QString accepted = text.left(256 * 1024 - outputCharacters_);
+    outputCharacters_ += accepted.size();
+    auto *console = consoles_[qBound(0, channel, 2)];
+    QTextCursor cursor = console->textCursor();
+    cursor.movePosition(QTextCursor::End);
+    cursor.insertText(accepted);
+    console->setTextCursor(cursor);
+}
+void WorkspaceWidget::setExecutionState(ExecutionState state, bool available) {
+    const bool busy = state == ExecutionState::Compiling || state == ExecutionState::Running;
+    run_->setEnabled(!busy && available && experiments_.current().has_value());
+    stop_->setEnabled(busy);
+    size_->setEnabled(!busy);
+    repeats_->setEnabled(!busy);
+    timeout_->setEnabled(!busy);
+    arguments_->setEnabled(!busy);
+    status_->setText(stateName(state) + QStringLiteral("  |  UTF-8  |  C++20  |  Sequential C++"));
+    if (shownState_ == state)
+        return;
+    if (state == ExecutionState::Compiling) {
+        clearOutput();
+        consoleTabs_->setCurrentIndex(2);
+    }
+    if (state == ExecutionState::Running)
+        consoleTabs_->setCurrentIndex(0);
+    if (state == ExecutionState::Failed || state == ExecutionState::TimedOut)
+        consoleTabs_->setCurrentIndex(1);
+    shownState_ = state;
+}
+void WorkspaceWidget::showResult(const RunResult &result) {
+    if (result.samples.isEmpty() && result.status != ExecutionState::Completed) {
+        consoles_[1]->setPlainText(result.buildOutput);
+        consoleTabs_->setCurrentIndex(1);
+    }
+    QString text = stateName(result.status) + QStringLiteral("\nКод завершения: %1\n").arg(result.exitCode);
+    if (result.representativeTimeMs)
+        text += QStringLiteral("Wall-clock process time (медиана): %1 мс\n")
+                    .arg(*result.representativeTimeMs, 0, 'f', 3);
+    text += QStringLiteral("Размер матрицы N: %1\nПовторы: %2\nТайм-аут: %3 мс\n")
+                .arg(result.configuration.size)
+                .arg(result.configuration.repetitions)
+                .arg(result.configuration.timeoutMs);
+    text += QStringLiteral("SHA-256: ") + result.sourceHash;
+    consoles_[3]->setPlainText(text);
+}
+} // namespace pl

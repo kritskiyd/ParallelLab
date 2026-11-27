@@ -1,0 +1,24 @@
+#include "SequentialBackend.h"
+#include <QDir>
+namespace pl {
+QString SequentialBackend::executableName() {
+#ifdef Q_OS_WIN
+    return QStringLiteral("program.exe");
+#else
+    return QStringLiteral("program");
+#endif
+}
+ProcessCommand SequentialBackend::compileCommand(const QString &compiler, const QStringList &sources,
+                                                 const QString &directory) const {
+    QStringList args{"-std=c++20", "-O2", "-Wall", "-Wextra"};
+    args.append(sources);
+    args << "-o" << executableName();
+    return {compiler, args, directory};
+}
+ProcessCommand SequentialBackend::runCommand(const QString &directory,
+                                             const RunConfiguration &configuration) const {
+    QStringList args{QString::number(configuration.size)};
+    args.append(configuration.arguments);
+    return {QDir(directory).filePath(executableName()), args, directory};
+}
+} // namespace pl

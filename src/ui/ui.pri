@@ -1,0 +1,2 @@
+HEADERS += $$PWD/MainWindow.h $$PWD/editor/CodeEditor.h $$PWD/workspace/WorkspaceWidget.h $$PWD/experiments/ExperimentDialog.h
+SOURCES += $$PWD/MainWindow.cpp $$PWD/editor/CodeEditor.cpp $$PWD/workspace/WorkspaceWidget.cpp $$PWD/experiments/ExperimentDialog.cpp

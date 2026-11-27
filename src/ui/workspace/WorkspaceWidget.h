@@ -1,0 +1,61 @@
+#pragma once
+#include "services/ExperimentService.h"
+#include "ui/editor/CodeEditor.h"
+#include <QHash>
+#include <QWidget>
+class QTabWidget;
+class QTreeWidget;
+class QSpinBox;
+class QLineEdit;
+class QLabel;
+class QPushButton;
+class QStackedWidget;
+namespace pl {
+class WorkspaceWidget : public QWidget {
+    Q_OBJECT
+  public:
+    explicit WorkspaceWidget(ExperimentService &experiments, QWidget *parent = nullptr);
+    bool saveAll();
+    bool confirmLeave();
+    bool hasChanges() const;
+    ExecutionState executionState() const { return shownState_; }
+    RunConfiguration configuration() const;
+    void appendOutput(const QString &text, int channel);
+    void setExecutionState(ExecutionState state, bool available);
+    void showResult(const RunResult &result);
+    void refresh(const std::optional<QString> &firstSourceText = std::nullopt);
+  signals:
+    void createExperimentRequested();
+    void openExperimentRequested();
+    void closeExperimentRequested();
+    void runRequested();
+    void stopRequested();
+    void dirtyChanged();
+
+  private:
+    struct RunDraft {
+        RunConfiguration configuration;
+        QString argumentText;
+    };
+
+    void openFile(const QString &relative, const std::optional<QString> &preparedText = std::nullopt);
+    void clearOutput();
+    void switchExperiment(const QString &id);
+    ExperimentService &experiments_;
+    QString experimentId_;
+    QHash<QString, RunDraft> runDrafts_;
+    QStackedWidget *content_;
+    QWidget *emptyPage_, *editorPage_;
+    QTabWidget *editors_;
+    QTreeWidget *files_;
+    QTabWidget *consoleTabs_;
+    QVector<QPlainTextEdit *> consoles_;
+    QSpinBox *size_, *repeats_, *timeout_;
+    QLineEdit *arguments_;
+    QLabel *title_, *status_;
+    QPushButton *run_, *stop_;
+    bool outputTruncated_ = false;
+    int outputCharacters_ = 0;
+    ExecutionState shownState_ = ExecutionState::Idle;
+};
+} // namespace pl

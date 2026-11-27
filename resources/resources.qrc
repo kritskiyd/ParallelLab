@@ -1,0 +1,7 @@
+<RCC>
+  <qresource prefix="/">
+    <file>styles/light.qss</file>
+    <file>examples/matrix_multiplication/sequential.cpp</file>
+    <file alias="defaults.json">../config/defaults.json</file>
+  </qresource>
+</RCC>

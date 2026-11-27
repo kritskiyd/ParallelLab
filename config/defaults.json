@@ -1,0 +1,9 @@
+{
+  "formatVersion": 1,
+  "size": 100,
+  "repetitions": 1,
+  "timeoutMs": 10000,
+  "outputLimitBytes": 262144,
+  "measurement": "wall-clock process time",
+  "trustedLocalCodeOnly": true
+}

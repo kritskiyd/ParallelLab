@@ -1,0 +1,1381 @@
+#include "execution/backends/SequentialBackend.h"
+#include "services/EnvironmentService.h"
+#include "services/ExecutionService.h"
+#include "services/ExperimentService.h"
+#include "services/RunHistoryService.h"
+#include "storage/DatabaseManager.h"
+#include "ui/MainWindow.h"
+#include "ui/experiments/ExperimentDialog.h"
+#include "ui/workspace/WorkspaceWidget.h"
+#include <QComboBox>
+#include <QDialogButtonBox>
+#include <QDir>
+#include <QFile>
+#include <QFileDialog>
+#include <QFontInfo>
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QLineEdit>
+#include <QListWidget>
+#include <QMessageBox>
+#include <QPlainTextEdit>
+#include <QPushButton>
+#include <QScopeGuard>
+#include <QSettings>
+#include <QSignalSpy>
+#include <QSpinBox>
+#include <QSqlQuery>
+#include <QStandardPaths>
+#include <QTabWidget>
+#include <QTableWidget>
+#include <QTemporaryDir>
+#include <QTextEdit>
+#include <QTimer>
+#include <QTreeWidget>
+#include <QtTest>
+#include <functional>
+using namespace pl;
+
+struct Fixture {
+    QTemporaryDir temp;
+    DatabaseManager db;
+    ExperimentRepository experiments{db.database()};
+    RunRepository runs{db.database()};
+    std::unique_ptr<ExperimentService> service;
+    QString error;
+    bool initialize() {
+        if (!db.open(temp.filePath("catalog.sqlite"), &error))
+            return false;
+        experiments = ExperimentRepository(db.database());
+        runs = RunRepository(db.database());
+        service = std::make_unique<ExperimentService>(experiments);
+        return true;
+    }
+    bool create() { return service->create(QStringLiteral("Матрицы"), "", temp.path(), &error); }
+    bool code(const QString &source) {
+        return service->saveSource("src/sequential/main.cpp", source, &error);
+    }
+};
+
+namespace {
+bool writeBytes(const QString &path, const QByteArray &bytes) {
+    QFile file(path);
+    return file.open(QIODevice::WriteOnly | QIODevice::Truncate) && file.write(bytes) == bytes.size();
+}
+
+QJsonObject candidateManifest(const QString &implementationId = newId()) {
+    return {{"formatVersion", 1},
+            {"id", newId()},
+            {"name", QStringLiteral("Другая задача")},
+            {"description", QStringLiteral("Описание эксперимента")},
+            {"task", "matrix_multiplication"},
+            {"createdAt", "2026-11-22T13:00:00.000Z"},
+            {"updatedAt", "2026-11-22T13:30:00.000Z"},
+            {"implementations",
+             QJsonArray{QJsonObject{
+                 {"id", implementationId}, {"technology", 0}, {"sourceFiles", QJsonArray{"main.cpp"}}}}}};
+}
+
+struct ExperimentWindow {
+    EnvironmentService environment;
+    ExecutionService execution;
+    RunHistoryService history;
+    SystemInfoService system;
+    QSettings settings;
+    MainWindow window;
+
+    explicit ExperimentWindow(Fixture &fixture, MainWindow::ExperimentFilePicker filePicker = {})
+        : execution(fixture.runs, fixture.temp.filePath("runs"), std::make_unique<SequentialBackend>()),
+          history(fixture.runs), settings(fixture.temp.filePath("settings.ini"), QSettings::IniFormat),
+          window(*fixture.service, environment, execution, history, system, settings, nullptr,
+                 std::move(filePicker)) {}
+};
+
+struct DialogObservation {
+    bool fileDialogSeen = false;
+    bool selectExistingFile = false;
+    bool timedOut = false;
+    QStringList messages;
+};
+
+DialogObservation exerciseFileDialog(QPushButton *button, const std::function<void(QFileDialog &)> &dismiss,
+                                     QMessageBox::StandardButton answer = QMessageBox::Cancel) {
+    // Только в тесте используем Qt Widgets, чтобы ввод был одинаковым на Windows и offscreen Linux.
+    const bool disabledNative = QCoreApplication::testAttribute(Qt::AA_DontUseNativeDialogs);
+    QCoreApplication::setAttribute(Qt::AA_DontUseNativeDialogs);
+    const auto restore = qScopeGuard(
+        [disabledNative] { QCoreApplication::setAttribute(Qt::AA_DontUseNativeDialogs, disabledNative); });
+    DialogObservation observation;
+    QTimer driver;
+    QObject::connect(&driver, &QTimer::timeout, &driver, [&] {
+        auto *modal = QApplication::activeModalWidget();
+        if (auto *chooser = qobject_cast<QFileDialog *>(modal)) {
+            if (chooser->objectName() == "experimentFileDialog" && !observation.fileDialogSeen) {
+                observation.fileDialogSeen = true;
+                observation.selectExistingFile = chooser->fileMode() == QFileDialog::ExistingFile &&
+                                                 chooser->acceptMode() == QFileDialog::AcceptOpen;
+                if (dismiss)
+                    dismiss(*chooser);
+                else
+                    chooser->reject();
+            }
+        } else if (auto *message = qobject_cast<QMessageBox *>(modal)) {
+            observation.messages.append(message->text());
+            if (auto *reply = message->button(answer))
+                reply->click();
+            else if (auto *ok = message->button(QMessageBox::Ok))
+                ok->click();
+            else
+                message->reject();
+        }
+    });
+    QTimer watchdog;
+    QObject::connect(&watchdog, &QTimer::timeout, &watchdog, [&] {
+        observation.timedOut = true;
+        if (auto *dialog = qobject_cast<QDialog *>(QApplication::activeModalWidget()))
+            dialog->reject();
+    });
+    watchdog.start(5000);
+    driver.start(5);
+    QTest::mouseClick(button, Qt::LeftButton);
+    return observation;
+}
+
+qint64 catalogChanges(const Fixture &fixture) {
+    QSqlQuery query(fixture.db.database());
+    return query.exec("SELECT total_changes()") && query.next() ? query.value(0).toLongLong() : -1;
+}
+} // namespace
+
+class ParallelLabTests : public QObject {
+    Q_OBJECT
+  private:
+    ToolchainConfiguration compiler_;
+    std::unique_ptr<Fixture> fixture_;
+    std::optional<RunResult> execute(const RunConfiguration &configuration = {}, bool cancel = false) {
+        ExecutionService execution(fixture_->runs, fixture_->temp.filePath("runs"),
+                                   std::make_unique<SequentialBackend>());
+        QSignalSpy done(&execution, &ExecutionService::finished);
+        if (cancel)
+            connect(&execution, &ExecutionService::stateChanged, &execution, [&](ExecutionState state) {
+                if (state == ExecutionState::Running)
+                    QTimer::singleShot(50, &execution, &ExecutionService::cancel);
+            });
+        if (!execution.start(*fixture_->service->current(), configuration, compiler_, &fixture_->error))
+            return {};
+        if (done.isEmpty() && !done.wait(60000))
+            return {};
+        if (done.size() != 1)
+            return {};
+        return qvariant_cast<RunResult>(done.first()[0]);
+    }
+  private slots:
+    void initTestCase() {
+        QApplication::setStyle("Fusion");
+        QFile style(":/styles/light.qss");
+        QVERIFY(style.open(QIODevice::ReadOnly));
+        qApp->setStyleSheet(QString::fromUtf8(style.readAll()));
+        QStandardPaths::setTestModeEnabled(true);
+        qRegisterMetaType<RunResult>();
+        qRegisterMetaType<ProcessOutcome>();
+        CompilerDetector detector;
+        bool finished = false;
+        connect(&detector, &CompilerDetector::finished, this, [&](const ToolchainConfiguration &c) {
+            compiler_ = c;
+            finished = true;
+        });
+        detector.check(qEnvironmentVariable("PARALLELLAB_TEST_COMPILER"));
+        QTRY_VERIFY_WITH_TIMEOUT(finished, 30000);
+        if (!compiler_.available)
+            qWarning().noquote() << "GCC integration tests will be skipped:" << compiler_.diagnostic;
+    }
+    void init() {
+        fixture_ = std::make_unique<Fixture>();
+        QVERIFY2(fixture_->initialize(), qPrintable(fixture_->error));
+    }
+    void cleanup() { fixture_.reset(); }
+    void createExperiment() {
+        QVERIFY2(fixture_->create(), qPrintable(fixture_->error));
+        const auto &e = *fixture_->service->current();
+        QVERIFY(QFileInfo::exists(QDir(e.directory).filePath("experiment.json")));
+        QCOMPARE(e.implementations.size(), 1);
+        QCOMPARE(fixture_->experiments.list().size(), 1);
+    }
+    void rejectEmptyName() {
+        QVERIFY(!fixture_->service->create("  ", "", fixture_->temp.path(), &fixture_->error));
+        QVERIFY(!fixture_->service->current());
+        QVERIFY(fixture_->experiments.list().isEmpty());
+    }
+    void rejectInvalidDirectory() {
+        QVERIFY(!fixture_->service->create("test", "", fixture_->temp.filePath("missing"), &fixture_->error));
+        QVERIFY(!fixture_->service->current());
+    }
+    void saveAndReopen() {
+        QVERIFY(fixture_->create());
+        const QString path = QDir(fixture_->service->current()->directory).filePath("experiment.json");
+        QVERIFY(fixture_->code("int main(){return 7;}\n"));
+        ExperimentService reopened(fixture_->experiments);
+        QVERIFY2(reopened.open(path, &fixture_->error), qPrintable(fixture_->error));
+        QCOMPARE(reopened.readSource("src/sequential/main.cpp", &fixture_->error),
+                 QString("int main(){return 7;}\n"));
+    }
+    void rejectMalformedMetadataPreservesCurrent() {
+        QVERIFY(fixture_->create());
+        const QString id = fixture_->service->current()->id;
+        QFile invalid(fixture_->temp.filePath("invalid.json"));
+        QVERIFY(invalid.open(QIODevice::WriteOnly));
+        invalid.write("{broken");
+        invalid.close();
+        QVERIFY(!fixture_->service->open(invalid.fileName(), &fixture_->error));
+        QCOMPARE(fixture_->service->current()->id, id);
+    }
+    void rejectUnsupportedFormatPreservesCurrent() {
+        QVERIFY(fixture_->create());
+        const auto &experiment = *fixture_->service->current();
+        const QString id = experiment.id;
+        QFile manifest(QDir(experiment.directory).filePath("experiment.json"));
+        QVERIFY(manifest.open(QIODevice::ReadOnly));
+        auto metadata = QJsonDocument::fromJson(manifest.readAll()).object();
+        manifest.close();
+        metadata["formatVersion"] = 2;
+        QVERIFY(manifest.open(QIODevice::WriteOnly | QIODevice::Truncate));
+        const auto bytes = QJsonDocument(metadata).toJson();
+        QCOMPARE(manifest.write(bytes), bytes.size());
+        manifest.close();
+        QVERIFY(!fixture_->service->open(manifest.fileName(), &fixture_->error));
+        QCOMPARE(fixture_->service->current()->id, id);
+        QCOMPARE(fixture_->experiments.list().size(), 1);
+    }
+    void rejectTraversal() {
+        QVERIFY(fixture_->create());
+        QVERIFY(
+            ExperimentService::checkedSourcePath(*fixture_->service->current(), "../outside.cpp").isEmpty());
+        QFile f(QDir(fixture_->service->current()->directory).filePath("experiment.json"));
+        QVERIFY(f.open(QIODevice::ReadOnly));
+        auto json = QJsonDocument::fromJson(f.readAll()).object();
+        f.close();
+        auto array = json["implementations"].toArray();
+        auto item = array[0].toObject();
+        item["sourceFiles"] = QJsonArray{"../outside.cpp"};
+        array[0] = item;
+        json["implementations"] = array;
+        QVERIFY(f.open(QIODevice::WriteOnly | QIODevice::Truncate));
+        f.write(QJsonDocument(json).toJson());
+        f.close();
+        QVERIFY(!fixture_->service->open(f.fileName(), &fixture_->error));
+    }
+    void openManifestRestoresFieldsAndAcceptsLegacyDescription() {
+        const QString path = fixture_->temp.filePath("experiment.json");
+        QVERIFY(writeBytes(fixture_->temp.filePath("main.cpp"), "int main() { return 0; }\n"));
+        auto manifest = candidateManifest();
+        const auto implementation = manifest.value("implementations").toArray().first().toObject();
+        QVERIFY(writeBytes(path, QJsonDocument(manifest).toJson()));
+        QSignalSpy changed(fixture_->service.get(), &ExperimentService::changed);
+        QVERIFY2(fixture_->service->open(path, &fixture_->error), qPrintable(fixture_->error));
+        const auto &opened = *fixture_->service->current();
+        QCOMPARE(opened.id, manifest.value("id").toString());
+        QCOMPARE(opened.name, manifest.value("name").toString());
+        QCOMPARE(opened.description, manifest.value("description").toString());
+        QCOMPARE(opened.implementations.first().id, implementation.value("id").toString());
+        QCOMPARE(opened.implementations.first().sourceFiles, QStringList{"main.cpp"});
+        QCOMPARE(opened.formatVersion, 1);
+        QCOMPARE(changed.size(), 1);
+        QCOMPARE(changed.first().first().toString(), QString("int main() { return 0; }\n"));
+        manifest.remove("description");
+        QVERIFY(writeBytes(path, QJsonDocument(manifest).toJson()));
+        QVERIFY2(fixture_->service->open(path, &fixture_->error), qPrintable(fixture_->error));
+        QCOMPARE(fixture_->service->current()->description, QString{});
+        QCOMPARE(fixture_->experiments.list().size(), 1);
+    }
+    void rejectInvalidManifestFields_data() {
+        QTest::addColumn<QString>("field");
+        QTest::addColumn<QJsonValue>("value");
+        QTest::addColumn<QString>("diagnostic");
+        const auto add = [](const char *row, const char *key, const QJsonValue &value,
+                            const char *diagnostic) {
+            QTest::newRow(row) << QString::fromLatin1(key) << value << QString::fromUtf8(diagnostic);
+        };
+        const QJsonValue missing(QJsonValue::Undefined);
+        add("version-missing", "formatVersion", missing, "formatVersion");
+        add("version-string", "formatVersion", "1", "formatVersion");
+        add("version-fraction", "formatVersion", 1.5, "formatVersion");
+        add("version-unsupported", "formatVersion", 2, "Версия формата 2");
+        add("id-missing", "id", missing, "id");
+        add("id-invalid-uuid", "id", "invalid", "id");
+        add("name-missing", "name", missing, "name");
+        add("name-number", "name", 42, "name");
+        add("name-blank", "name", "   ", "name");
+        add("description-null", "description", QJsonValue(QJsonValue::Null), "description");
+        add("description-object", "description", QJsonObject{}, "description");
+        add("task-wrong-type", "task", true, "task");
+        add("created-at-invalid-date", "createdAt", "2026-02-30", "createdAt");
+        add("updated-at-missing", "updatedAt", missing, "updatedAt");
+        add("implementations-object", "implementations", QJsonObject{}, "implementations");
+        add("implementation-not-object", "implementations", QJsonArray{false}, "implementations");
+        add("implementation-id-missing", "impl.id", missing, "implementations[0].id");
+        add("technology-string", "impl.technology", "0", "implementations[0].technology");
+        add("technology-fraction", "impl.technology", 0.5, "implementations[0].technology");
+        add("technology-unsupported", "impl.technology", 1, "implementations[0].technology");
+        add("source-path-not-string", "impl.sourceFiles", QJsonArray{42}, "implementations[0].sourceFiles");
+        add("sources-empty", "impl.sourceFiles", QJsonArray{}, "implementations[0].sourceFiles");
+        add("source-missing-after-valid", "impl.sourceFiles", QJsonArray{"main.cpp", "missing.cpp"},
+            "missing.cpp");
+        add("source-duplicate-alias", "impl.sourceFiles", QJsonArray{"main.cpp", "./main.cpp"}, "дважды");
+    }
+    void rejectInvalidManifestFields() {
+        QFETCH(QString, field);
+        QFETCH(QJsonValue, value);
+        QFETCH(QString, diagnostic);
+        QVERIFY(fixture_->create());
+        const QString id = fixture_->service->current()->id;
+        const QString path = fixture_->temp.filePath("experiment.json");
+        QVERIFY(writeBytes(fixture_->temp.filePath("main.cpp"), "int main() {}\n"));
+        auto manifest = candidateManifest();
+        if (field.startsWith("impl.")) {
+            auto item = manifest.value("implementations").toArray().first().toObject();
+            item.insert(field.mid(5), value);
+            manifest["implementations"] = QJsonArray{item};
+        } else {
+            manifest.insert(field, value);
+        }
+        QVERIFY(writeBytes(path, QJsonDocument(manifest).toJson()));
+        QSignalSpy changed(fixture_->service.get(), &ExperimentService::changed);
+        bool prompted = false;
+        QVERIFY(!fixture_->service->open(path, &fixture_->error, [&] {
+            prompted = true;
+            return true;
+        }));
+        QVERIFY2(fixture_->error.contains(diagnostic), qPrintable(fixture_->error));
+        QVERIFY(!prompted);
+        QCOMPARE(changed.size(), 0);
+        QCOMPARE(fixture_->service->current()->id, id);
+        QCOMPARE(fixture_->experiments.list().size(), 1);
+    }
+    void inaccessiblePathsLeaveCurrentIntact() {
+        QVERIFY(fixture_->create());
+        const QString id = fixture_->service->current()->id;
+        const QString path = fixture_->temp.filePath("experiment.json");
+        const QString source = fixture_->temp.filePath("main.cpp");
+        QSignalSpy changed(fixture_->service.get(), &ExperimentService::changed);
+        for (const auto &missingOrDirectory : {path, fixture_->temp.path()}) {
+            QVERIFY(!fixture_->service->open(missingOrDirectory, &fixture_->error));
+            QVERIFY(fixture_->error.contains(QStringLiteral("не найден")));
+        }
+        QVERIFY(writeBytes(path, "[]"));
+        QVERIFY(!fixture_->service->open(path, &fixture_->error));
+        QVERIFY(fixture_->error.contains(QStringLiteral("объект JSON")));
+        QVERIFY(writeBytes(path, QJsonDocument(candidateManifest()).toJson()));
+        QVERIFY(writeBytes(source, QByteArray(4 * 1024 * 1024 + 1, ' ')));
+        QVERIFY(!fixture_->service->open(path, &fixture_->error));
+        QVERIFY(fixture_->error.contains(QStringLiteral("4 МиБ")));
+        QCOMPARE(fixture_->service->current()->id, id);
+        QCOMPARE(changed.size(), 0);
+        QCOMPARE(fixture_->experiments.list().size(), 1);
+    }
+    void openingRevalidatesFilesAfterConfirmation() {
+        QVERIFY(fixture_->create());
+        const QString id = fixture_->service->current()->id;
+        const QString path = fixture_->temp.filePath("experiment.json");
+        const QString source = fixture_->temp.filePath("main.cpp");
+        QVERIFY(writeBytes(path, QJsonDocument(candidateManifest()).toJson()));
+        QVERIFY(writeBytes(source, "int main() {}\n"));
+        QSignalSpy changed(fixture_->service.get(), &ExperimentService::changed);
+        QVERIFY(!fixture_->service->open(path, &fixture_->error, [&] { return QFile::remove(source); }));
+        QVERIFY(fixture_->error.contains("main.cpp"));
+        QCOMPARE(fixture_->service->current()->id, id);
+        QCOMPARE(changed.size(), 0);
+        QCOMPARE(fixture_->experiments.list().size(), 1);
+    }
+    void catalogConflictRollsBackCandidate() {
+        QVERIFY(fixture_->create());
+        const Experiment before = *fixture_->service->current();
+        const QString path = fixture_->temp.filePath("experiment.json");
+        const auto manifest = candidateManifest(before.implementations.first().id);
+        QVERIFY(writeBytes(path, QJsonDocument(manifest).toJson()));
+        QVERIFY(writeBytes(fixture_->temp.filePath("main.cpp"), "int main() {}\n"));
+        QSignalSpy changed(fixture_->service.get(), &ExperimentService::changed);
+        QVERIFY(!fixture_->service->open(path, &fixture_->error));
+        QVERIFY(fixture_->error.contains(QStringLiteral("другому эксперименту")));
+        QCOMPARE(fixture_->service->current()->id, before.id);
+        QCOMPARE(changed.size(), 0);
+        const auto catalog = fixture_->experiments.list();
+        QCOMPARE(catalog.size(), 1);
+        QCOMPARE(catalog.first().id, before.id);
+        QSqlQuery rows(fixture_->db.database());
+        QVERIFY(rows.exec("SELECT experiment_id,source_path FROM implementations"));
+        QVERIFY(rows.next());
+        QCOMPARE(rows.value(0).toString(), before.id);
+        QCOMPARE(rows.value(1).toString(), QString("src/sequential/main.cpp"));
+        QVERIFY(!rows.next());
+    }
+    void failedSavePreservesFile() {
+        QVERIFY(fixture_->create());
+        const auto original = fixture_->service->readSource("src/sequential/main.cpp", &fixture_->error);
+        QVERIFY(!fixture_->service->saveSource("../main.cpp", "bad", &fixture_->error));
+        QCOMPARE(fixture_->service->readSource("src/sequential/main.cpp", &fixture_->error), original);
+    }
+    void corruptedMetadataDoesNotOverwriteSource() {
+        QVERIFY(fixture_->create());
+        const auto original = fixture_->service->readSource("src/sequential/main.cpp", &fixture_->error);
+        QFile metadata(QDir(fixture_->service->current()->directory).filePath("experiment.json"));
+        QVERIFY(metadata.open(QIODevice::WriteOnly | QIODevice::Truncate));
+        metadata.write("{broken");
+        metadata.close();
+        QVERIFY(!fixture_->code("int main(){return 0;}"));
+        QCOMPARE(fixture_->service->readSource("src/sequential/main.cpp", &fixture_->error), original);
+    }
+    void invalidConfigurationStartsNoProcess() {
+        QVERIFY(fixture_->create());
+        ToolchainConfiguration checkedCompiler;
+        checkedCompiler.available = true;
+        ExecutionService execution(fixture_->runs, fixture_->temp.filePath("runs"),
+                                   std::make_unique<SequentialBackend>());
+        QSignalSpy done(&execution, &ExecutionService::finished);
+        RunConfiguration configuration;
+        configuration.repetitions = 0;
+        QVERIFY(!execution.start(*fixture_->service->current(), configuration, checkedCompiler,
+                                 &fixture_->error));
+        QVERIFY(!execution.busy());
+        QCOMPARE(done.size(), 0);
+        QCOMPARE(fixture_->runs.count(), 0);
+    }
+    void compilationCommand() {
+        SequentialBackend backend;
+        const auto c = backend.compileCommand("compiler with spaces", {"src/main.cpp"}, "working directory");
+        QCOMPARE(c.program, QString("compiler with spaces"));
+        QVERIFY(c.arguments.contains("-std=c++20"));
+        QVERIFY(c.arguments.contains("src/main.cpp"));
+        QCOMPARE(c.workingDirectory, QString("working directory"));
+    }
+    void executionEnvironmentIsSeparateFromTechnology() {
+        RunConfiguration native;
+        RunConfiguration container = native;
+        container.environment = ExecutionEnvironment::Docker;
+        QCOMPARE(native.toJson()["executionEnvironment"].toString(), QString("native"));
+        QCOMPARE(container.toJson()["executionEnvironment"].toString(), QString("docker"));
+        SequentialBackend backend;
+        QCOMPARE(backend.technology(), Technology::Sequential);
+        QCOMPARE(executionEnvironmentName(ExecutionEnvironment::Docker), QString("Docker"));
+    }
+    void unsupportedDockerRunDoesNotFallBackToNative() {
+        QVERIFY(fixture_->create());
+        ExecutionService execution(fixture_->runs, fixture_->temp.filePath("runs"),
+                                   std::make_unique<SequentialBackend>());
+        ToolchainConfiguration toolchain;
+        toolchain.available = true;
+        RunConfiguration configuration;
+        configuration.environment = ExecutionEnvironment::Docker;
+        QSignalSpy done(&execution, &ExecutionService::finished);
+        QVERIFY(!execution.start(*fixture_->service->current(), configuration, toolchain, &fixture_->error));
+        QVERIFY(fixture_->error.contains("Docker"));
+        QVERIFY(!execution.busy());
+        QCOMPARE(done.size(), 0);
+        QCOMPARE(fixture_->runs.count(), 0);
+        QVERIFY(!QFileInfo::exists(fixture_->temp.filePath("runs")));
+    }
+    void failedProcessStart() {
+        ProcessRunner runner;
+        QSignalSpy spy(&runner, &ProcessRunner::finished);
+        QVERIFY(runner.start(fixture_->temp.filePath("missing-tool"), {}, fixture_->temp.path(), 1000));
+        QTRY_COMPARE_WITH_TIMEOUT(spy.size(), 1, 5000);
+        const auto result = qvariant_cast<ProcessOutcome>(spy[0][0]);
+        QVERIFY(!result.started);
+        QVERIFY(!result.error.isEmpty());
+        QVERIFY(!runner.busy());
+    }
+    void actualMatrixAndRepetitions() {
+        if (!compiler_.available)
+            QSKIP("GCC unavailable");
+        QVERIFY(fixture_->create());
+        RunConfiguration c;
+        c.size = 12;
+        c.repetitions = 3;
+        const auto r = execute(c);
+        QVERIFY2(r.has_value(), qPrintable(fixture_->error));
+        QCOMPARE(r->status, ExecutionState::Completed);
+        QVERIFY(r->standardOutput.contains("verification=OK"));
+        QCOMPARE(r->samples.size(), 3);
+        QVERIFY(r->representativeTimeMs.has_value());
+        QCOMPARE(r->sourceHash.size(), 64);
+        QCOMPARE(fixture_->runs.count(), 1);
+    }
+    void explicitCompilerWithEmptyPath() {
+        if (!compiler_.available)
+            QSKIP("GCC unavailable");
+        const QByteArray savedPath = qgetenv("PATH");
+        const auto restore = qScopeGuard([savedPath] { qputenv("PATH", savedPath); });
+        qputenv("PATH", "");
+        CompilerDetector detector;
+        QSignalSpy checked(&detector, &CompilerDetector::finished);
+        detector.check(compiler_.compilerPath);
+        QTRY_COMPARE_WITH_TIMEOUT(checked.size(), 1, 30000);
+        const auto toolchain = qvariant_cast<ToolchainConfiguration>(checked[0][0]);
+        QVERIFY2(toolchain.available, qPrintable(toolchain.diagnostic));
+        QVERIFY(fixture_->create());
+        const auto result = execute();
+        QVERIFY(result);
+        QCOMPARE(result->status, ExecutionState::Completed);
+        QVERIFY(result->standardOutput.contains("verification=OK"));
+    }
+    void compilationError() {
+        if (!compiler_.available)
+            QSKIP("GCC unavailable");
+        QVERIFY(fixture_->create());
+        QVERIFY(fixture_->code("int main( { broken"));
+        const auto r = execute();
+        QVERIFY(r);
+        QCOMPARE(r->status, ExecutionState::Failed);
+        QVERIFY(!r->buildOutput.isEmpty());
+        QVERIFY(!r->representativeTimeMs);
+        QVERIFY(r->samples.isEmpty());
+    }
+    void sourceSnapshotSurvivesEditing() {
+        if (!compiler_.available)
+            QSKIP("GCC unavailable");
+        QVERIFY(fixture_->create());
+        const QString original = "#include <iostream>\nint main(){std::cout<<\"original snapshot\";}";
+        QVERIFY(fixture_->code(original));
+        ExecutionService execution(fixture_->runs, fixture_->temp.filePath("runs"),
+                                   std::make_unique<SequentialBackend>());
+        QSignalSpy done(&execution, &ExecutionService::finished);
+        QVERIFY(execution.start(*fixture_->service->current(), {}, compiler_, &fixture_->error));
+        QVERIFY(fixture_->code("invalid edited source"));
+        QTRY_COMPARE_WITH_TIMEOUT(done.size(), 1, 60000);
+        const auto result = qvariant_cast<RunResult>(done[0][0]);
+        QCOMPARE(result.status, ExecutionState::Completed);
+        QVERIFY(result.standardOutput.contains("original snapshot"));
+        QFile snapshot(QDir(result.sourceDirectory).filePath("src/sequential/main.cpp"));
+        QVERIFY(snapshot.open(QIODevice::ReadOnly));
+        QCOMPARE(QString::fromUtf8(snapshot.readAll()), original);
+    }
+    void nonZeroExit() {
+        if (!compiler_.available)
+            QSKIP("GCC unavailable");
+        QVERIFY(fixture_->create());
+        QVERIFY(fixture_->code("#include <iostream>\nint main(){std::cerr<<\"diagnostic\";return 17;}"));
+        const auto r = execute();
+        QVERIFY(r);
+        QCOMPARE(r->status, ExecutionState::Failed);
+        QCOMPARE(r->exitCode, 17);
+        QVERIFY(r->standardError.contains("diagnostic"));
+        QVERIFY(!r->representativeTimeMs);
+        QVERIFY(!r->samples[0].executionTimeMs);
+    }
+    void processCancellation() {
+        if (!compiler_.available)
+            QSKIP("GCC unavailable");
+        QVERIFY(fixture_->create());
+        QVERIFY(fixture_->code("#include <thread>\n#include <chrono>\nint "
+                               "main(){for(;;)std::this_thread::sleep_for(std::chrono::milliseconds(10));}"));
+        const auto r = execute({}, true);
+        QVERIFY(r);
+        QCOMPARE(r->status, ExecutionState::Cancelled);
+        QVERIFY(!r->representativeTimeMs);
+    }
+    void processTimeout() {
+        if (!compiler_.available)
+            QSKIP("GCC unavailable");
+        QVERIFY(fixture_->create());
+        QVERIFY(fixture_->code("int main(){for(;;){}}"));
+        RunConfiguration c;
+        c.timeoutMs = 100;
+        const auto r = execute(c);
+        QVERIFY(r);
+        QCOMPARE(r->status, ExecutionState::TimedOut);
+        QVERIFY(!r->representativeTimeMs);
+    }
+    void literalArgumentsNoShell() {
+        if (!compiler_.available)
+            QSKIP("GCC unavailable");
+        QVERIFY(fixture_->create());
+        QVERIFY(fixture_->code(
+            "#include <iostream>\nint main(int argc,char**argv){if(argc!=3)return 2;std::cout<<argv[2];}"));
+        RunConfiguration c;
+        c.arguments = {"literal ; && spaces"};
+        const auto r = execute(c);
+        QVERIFY(r);
+        QCOMPARE(r->status, ExecutionState::Completed);
+        QVERIFY(r->standardOutput.contains("literal ; && spaces"));
+    }
+    void outputLimit() {
+        if (!compiler_.available)
+            QSKIP("GCC unavailable");
+        QVERIFY(fixture_->create());
+        QVERIFY(fixture_->code("#include <iostream>\nint main(){for(int i=0;i<400000;++i)std::cout<<'x';}"));
+        const auto r = execute();
+        QVERIFY(r);
+        QCOMPARE(r->status, ExecutionState::Completed);
+        QVERIFY(r->standardOutput.size() <= 256 * 1024);
+        QVERIFY(r->standardError.contains(QStringLiteral("усечён")));
+    }
+    void recoveryAfterCompilationFailure() {
+        if (!compiler_.available)
+            QSKIP("GCC unavailable");
+        QVERIFY(fixture_->create());
+        QVERIFY(fixture_->code("not a program"));
+        const auto bad = execute();
+        QVERIFY(bad);
+        QCOMPARE(bad->status, ExecutionState::Failed);
+        QVERIFY(fixture_->code("int main(){return 0;}"));
+        const auto good = execute();
+        QVERIFY(good);
+        QCOMPARE(good->status, ExecutionState::Completed);
+        QCOMPARE(fixture_->runs.count(), 2);
+    }
+    void persistentResultsAfterDatabaseReopen() {
+        if (!compiler_.available)
+            QSKIP("GCC unavailable");
+        QVERIFY(fixture_->create());
+        const auto r = execute();
+        QVERIFY(r);
+        DatabaseManager other;
+        QVERIFY(other.open(fixture_->temp.filePath("catalog.sqlite"), &fixture_->error));
+        RunRepository repository(other.database());
+        const auto list = repository.list();
+        QCOMPARE(list.size(), 1);
+        QCOMPARE(list[0].id, r->id);
+        QCOMPARE(list[0].sourceHash, r->sourceHash);
+        QCOMPARE(list[0].samples.size(), 1);
+        QCOMPARE(list[0].standardOutput, r->standardOutput);
+        QCOMPARE(list[0].configuration.environment, ExecutionEnvironment::Native);
+        auto legacyConfiguration = r->configuration.toJson();
+        legacyConfiguration.remove("executionEnvironment");
+        QSqlQuery update(fixture_->db.database());
+        update.prepare("UPDATE runs SET configuration_json=? WHERE id=?");
+        update.addBindValue(QString::fromUtf8(QJsonDocument(legacyConfiguration).toJson()));
+        update.addBindValue(r->id);
+        QVERIFY(update.exec());
+        const auto legacyResults = repository.list();
+        QCOMPARE(legacyResults.size(), 1);
+        QCOMPARE(legacyResults[0].configuration.environment, ExecutionEnvironment::Native);
+    }
+    void unicodeAndSpaces() {
+        if (!compiler_.available)
+            QSKIP("GCC unavailable");
+        const QString root = fixture_->temp.filePath(QStringLiteral("путь с пробелами"));
+        QVERIFY(QDir().mkpath(root));
+        QVERIFY(fixture_->service->create(QStringLiteral("Проверка"), "", root, &fixture_->error));
+        ExecutionService execution(fixture_->runs, QDir(root).filePath("runs"),
+                                   std::make_unique<SequentialBackend>());
+        QSignalSpy done(&execution, &ExecutionService::finished);
+        QVERIFY(execution.start(*fixture_->service->current(), {}, compiler_, &fixture_->error));
+        QTRY_COMPARE_WITH_TIMEOUT(done.size(), 1, 60000);
+        const auto r = qvariant_cast<RunResult>(done[0][0]);
+        QCOMPARE(r.status, ExecutionState::Completed);
+    }
+    void widgetEditorSaveAndNavigation() {
+        QVERIFY(fixture_->create());
+        EnvironmentService environment;
+        ExecutionService execution(fixture_->runs, fixture_->temp.filePath("runs"),
+                                   std::make_unique<SequentialBackend>());
+        RunHistoryService history(fixture_->runs);
+        SystemInfoService system;
+        QSettings settings(fixture_->temp.filePath("settings.ini"), QSettings::IniFormat);
+        MainWindow window(*fixture_->service, environment, execution, history, system, settings);
+        window.show();
+        auto *workspace = window.findChild<WorkspaceWidget *>();
+        window.setPage(2);
+        auto *editor = window.findChild<CodeEditor *>();
+        QVERIFY(editor);
+        QCoreApplication::processEvents();
+        QVERIFY(QFontInfo(editor->font()).fixedPitch());
+        editor->moveCursor(QTextCursor::End);
+        editor->insertPlainText("\n// editor test\n");
+        QVERIFY(workspace->hasChanges());
+        QVERIFY(workspace->saveAll());
+        QVERIFY(!workspace->hasChanges());
+        QVERIFY(fixture_->service->readSource("src/sequential/main.cpp", &fixture_->error)
+                    .endsWith("// editor test\n"));
+        auto *nav = window.findChild<QListWidget *>("navigation");
+        QCOMPARE(nav->count(), 8);
+        for (int i = 0; i < 8; ++i) {
+            window.setPage(i);
+            QCOMPARE(nav->currentRow(), i);
+            QCoreApplication::processEvents();
+        }
+        if (qEnvironmentVariableIsSet("PARALLELLAB_QA_DIR")) {
+            const QString root = qEnvironmentVariable("PARALLELLAB_QA_DIR");
+            QDir().mkpath(root);
+            for (int i = 0; i < 8; ++i) {
+                window.setPage(i);
+                QTest::qWait(30);
+                QVERIFY(window.grab().save(QDir(root).filePath(QString("page-%1.png").arg(i))));
+            }
+        }
+    }
+    void workspaceNavigationKeepsExperiment() {
+        const QString sameName = QStringLiteral("Матрицы");
+        QVERIFY(fixture_->create());
+        QVERIFY(fixture_->code("int main() { return 9; }\n"));
+        const Experiment existing = *fixture_->service->current();
+        const QString existingPath = QDir(existing.directory).filePath("experiment.json");
+        ExperimentService session(fixture_->experiments);
+        EnvironmentService environment;
+        ExecutionService execution(fixture_->runs, fixture_->temp.filePath("runs"),
+                                   std::make_unique<SequentialBackend>());
+        RunHistoryService history(fixture_->runs);
+        SystemInfoService system;
+        QSettings settings(fixture_->temp.filePath("settings.ini"), QSettings::IniFormat);
+        settings.setValue("experimentsDirectory", fixture_->temp.path());
+        MainWindow window(session, environment, execution, history, system, settings);
+        window.show();
+        auto *nav = window.findChild<QListWidget *>("navigation");
+        auto *workspace = window.findChild<WorkspaceWidget *>();
+        auto *empty = workspace->findChild<QWidget *>("emptyWorkspace");
+        auto *editors = workspace->findChild<QTabWidget *>("editorTabs");
+        auto *files = workspace->findChild<QTreeWidget *>("fileTree");
+        auto *selector = window.findChild<QComboBox *>("experimentSelector");
+        auto goTo = [&](int index) {
+            QTest::mouseClick(nav->viewport(), Qt::LeftButton, Qt::NoModifier,
+                              nav->visualItemRect(nav->item(index)).center());
+        };
+        goTo(2);
+        QVERIFY(empty->isVisible());
+        QCOMPARE(selector->currentIndex(), -1);
+        QCOMPARE(selector->count(), 1);
+        QCOMPARE(editors->count(), 0);
+        QVERIFY(!workspace->findChild<QPushButton *>("runButton")->isEnabled());
+        auto *create = empty->findChild<QPushButton *>("primaryButton");
+        QVERIFY(create && create->isVisible());
+
+        QTimer modal;
+        modal.setInterval(5);
+        connect(&modal, &QTimer::timeout, &window, [&] {
+            auto *dialog = qobject_cast<ExperimentDialog *>(QApplication::activeModalWidget());
+            if (!dialog)
+                return;
+            modal.stop();
+            dialog->findChild<QLineEdit *>("experimentName")->setText(sameName);
+            dialog->findChild<QDialogButtonBox *>()->button(QDialogButtonBox::Save)->click();
+        });
+        modal.start();
+        QTest::mouseClick(create, Qt::LeftButton);
+        modal.stop();
+        QVERIFY(session.current());
+        const QString createdId = session.current()->id;
+        QVERIFY(createdId != existing.id);
+        QCOMPARE(selector->currentData().toString(), createdId);
+        QCOMPARE(nav->currentRow(), 2);
+        QVERIFY(!empty->isVisible());
+        QCOMPARE(files->topLevelItemCount(), 1);
+        QCOMPARE(files->topLevelItem(0)->child(0)->text(0), QString("main.cpp"));
+        auto *editor = qobject_cast<CodeEditor *>(editors->currentWidget());
+        QVERIFY(editor);
+        editor->appendPlainText("// temporary draft");
+        auto *size = workspace->findChild<QSpinBox *>("problemSize");
+        auto *arguments = workspace->findChild<QLineEdit *>("runArguments");
+        size->setValue(17);
+        arguments->setText("\"two words\"");
+        goTo(1);
+        goTo(2);
+        QCOMPARE(session.current()->id, createdId);
+        QCOMPARE(editors->currentWidget(), editor);
+        QVERIFY(workspace->hasChanges());
+
+        QTimer answer;
+        answer.setInterval(5);
+        auto choice = QMessageBox::Cancel;
+        connect(&answer, &QTimer::timeout, &window, [&] {
+            auto *dialog = qobject_cast<QMessageBox *>(QApplication::activeModalWidget());
+            if (!dialog)
+                return;
+            answer.stop();
+            dialog->button(choice)->click();
+        });
+        auto *list = window.findChild<QTableWidget *>("experimentList");
+        const auto openExisting = [&] {
+            goTo(1);
+            for (int row = 0; row < list->rowCount(); ++row) {
+                auto *item = list->item(row, 0);
+                if (item->data(Qt::UserRole).toString() == existingPath) {
+                    const QPoint position = list->visualItemRect(item).center();
+                    QTest::mouseClick(list->viewport(), Qt::LeftButton, Qt::NoModifier, position);
+                    QTest::mouseDClick(list->viewport(), Qt::LeftButton, Qt::NoModifier, position);
+                    return;
+                }
+            }
+        };
+        answer.start();
+        openExisting();
+        QVERIFY(!answer.isActive());
+        QCOMPARE(session.current()->id, createdId);
+        QCOMPARE(selector->currentData().toString(), createdId);
+        QVERIFY(workspace->hasChanges());
+
+        choice = QMessageBox::Save;
+        answer.start();
+        openExisting();
+        QVERIFY(!answer.isActive());
+        QCOMPARE(session.current()->id, existing.id);
+        QCOMPARE(selector->currentData().toString(), existing.id);
+        QCOMPARE(nav->currentRow(), 2);
+        QCOMPARE(size->value(), RunConfiguration{}.size);
+        QVERIFY(arguments->text().isEmpty());
+        QCOMPARE(qobject_cast<CodeEditor *>(editors->currentWidget())->toPlainText(),
+                 QString("int main() { return 9; }\n"));
+
+        const int index = selector->findData(createdId);
+        QVERIFY(index >= 0);
+        QTest::keyClick(selector, index < selector->currentIndex() ? Qt::Key_Up : Qt::Key_Down);
+        QCOMPARE(session.current()->id, createdId);
+        QCOMPARE(size->value(), 17);
+        QCOMPARE(arguments->text(), QString("\"two words\""));
+        QVERIFY(qobject_cast<CodeEditor *>(editors->currentWidget())
+                    ->toPlainText()
+                    .endsWith("// temporary draft"));
+    }
+    void completeUiFlow() {
+        if (!compiler_.available) {
+            QSKIP("GCC unavailable");
+        }
+        EnvironmentService environment;
+        environment.check(compiler_.compilerPath);
+        QTRY_VERIFY_WITH_TIMEOUT(!environment.checking(), 30000);
+        QVERIFY(environment.toolchain().available);
+        ExecutionService execution(fixture_->runs, fixture_->temp.filePath("runs"),
+                                   std::make_unique<SequentialBackend>());
+        RunHistoryService history(fixture_->runs);
+        SystemInfoService system;
+        QSettings settings(fixture_->temp.filePath("settings.ini"), QSettings::IniFormat);
+        settings.setValue("trustedCodeAccepted", true);
+        MainWindow window(*fixture_->service, environment, execution, history, system, settings);
+        window.show();
+        QVERIFY(fixture_->create());
+        window.setPage(2);
+        auto *runButton = window.findChild<QPushButton *>("runButton");
+        QVERIFY(runButton);
+        QVERIFY(runButton->isEnabled());
+        QSignalSpy done(&execution, &ExecutionService::finished);
+        QTest::mouseClick(runButton, Qt::LeftButton);
+        QTRY_COMPARE_WITH_TIMEOUT(done.size(), 1, 60000);
+        const auto result = qvariant_cast<RunResult>(done[0][0]);
+        QCOMPARE(result.status, ExecutionState::Completed);
+        QVERIFY(result.standardOutput.contains("verification=OK"));
+        QCOMPARE(history.count(), 1);
+        if (qEnvironmentVariableIsSet("PARALLELLAB_QA_DIR")) {
+            const QString root = qEnvironmentVariable("PARALLELLAB_QA_DIR");
+            QTest::qWait(100);
+            QVERIFY(window.grab().save(QDir(root).filePath("workspace-run.png")));
+            window.setPage(3);
+            QTest::qWait(100);
+            auto *details = window.findChild<QPlainTextEdit *>("resultDetails");
+            QVERIFY(details);
+            QVERIFY(details->toPlainText().contains("verification=OK"));
+            QVERIFY(window.grab().save(QDir(root).filePath("results-run.png")));
+            window.resize(1120, 720);
+            window.setPage(2);
+            QTest::qWait(100);
+            QVERIFY(window.grab().save(QDir(root).filePath("workspace-small.png")));
+        }
+        auto *workspace = window.findChild<WorkspaceWidget *>();
+        auto *console = workspace->findChild<QTabWidget *>("consoleTabs");
+        QVERIFY(
+            qobject_cast<QPlainTextEdit *>(console->widget(0))->toPlainText().contains("verification=OK"));
+        QVERIFY(fixture_->service->create(QStringLiteral("Второй эксперимент"), "", fixture_->temp.path(),
+                                          &fixture_->error));
+        QCOMPARE(workspace->executionState(), ExecutionState::Idle);
+        for (int i = 0; i < console->count(); ++i)
+            QVERIFY(qobject_cast<QPlainTextEdit *>(console->widget(i))->toPlainText().isEmpty());
+        QCOMPARE(history.count(), 1);
+        QCOMPARE(history.list().first().experimentId, result.experimentId);
+    }
+    void dismissExperimentFileDialog_data() {
+        QTest::addColumn<QString>("dismissal");
+        QTest::addColumn<bool>("hasExperiment");
+        QTest::newRow("cancel-button") << QString("button") << true;
+        QTest::newRow("window-close") << QString("close") << true;
+        QTest::newRow("escape") << QString("escape") << true;
+        QTest::newRow("empty-workspace") << QString("button") << false;
+    }
+    void dismissExperimentFileDialog() {
+        QFETCH(QString, dismissal);
+        QFETCH(bool, hasExperiment);
+        if (hasExperiment)
+            QVERIFY(fixture_->create());
+        const QString id = hasExperiment ? fixture_->service->current()->id : QString{};
+        ExperimentWindow ui(*fixture_);
+        auto &window = ui.window;
+        window.show();
+        const int page = hasExperiment ? 1 : 2;
+        window.setPage(page);
+        auto *workspace = window.findChild<WorkspaceWidget *>();
+        auto *tabs = workspace->findChild<QTabWidget *>("editorTabs");
+        auto *editor = qobject_cast<CodeEditor *>(tabs->currentWidget());
+        QCOMPARE(editor != nullptr, hasExperiment);
+        if (editor)
+            editor->appendPlainText("// unsaved changes");
+        const QString draft = editor ? editor->toPlainText() : QString{};
+        auto *size = workspace->findChild<QSpinBox *>("problemSize");
+        auto *arguments = workspace->findChild<QLineEdit *>("runArguments");
+        size->setValue(57);
+        arguments->setText("argument");
+        workspace->appendOutput("Current console\n", 0);
+        auto *console =
+            qobject_cast<QPlainTextEdit *>(workspace->findChild<QTabWidget *>("consoleTabs")->widget(0));
+        const auto beforeChanges = catalogChanges(*fixture_);
+        QVERIFY(beforeChanges >= 0);
+        QSignalSpy changed(fixture_->service.get(), &ExperimentService::changed);
+        auto *open = window.findChild<QPushButton *>(hasExperiment ? "browseExperimentButton"
+                                                                   : "openFromEmptyWorkspaceButton");
+        QVERIFY(open && open->isVisible());
+        const auto observed = exerciseFileDialog(open, [&](QFileDialog &chooser) {
+            if (dismissal == "close") {
+                chooser.close();
+            } else if (dismissal == "escape") {
+                QTest::keyClick(&chooser, Qt::Key_Escape);
+            } else {
+                chooser.findChild<QDialogButtonBox *>()->button(QDialogButtonBox::Cancel)->click();
+            }
+        });
+        QVERIFY(observed.fileDialogSeen && observed.selectExistingFile && !observed.timedOut);
+        QVERIFY(observed.messages.isEmpty());
+        QCOMPARE(changed.size(), 0);
+        QCOMPARE(fixture_->service->current().has_value(), hasExperiment);
+        QCOMPARE(window.findChild<QListWidget *>("navigation")->currentRow(), page);
+        QCOMPARE(window.findChild<QComboBox *>("experimentSelector")->currentData().toString(), id);
+        QCOMPARE(tabs->currentWidget(), editor);
+        if (editor) {
+            QCOMPARE(fixture_->service->current()->id, id);
+            QCOMPARE(editor->toPlainText(), draft);
+            QVERIFY(workspace->hasChanges());
+            QVERIFY(!fixture_->service->readSource("src/sequential/main.cpp", &fixture_->error)
+                         .contains("// unsaved changes"));
+        } else {
+            QVERIFY(workspace->findChild<QWidget *>("emptyWorkspace")->isVisible());
+        }
+        QCOMPARE(size->value(), 57);
+        QCOMPARE(arguments->text(), QString("argument"));
+        QCOMPARE(console->toPlainText(), QString("Current console\n"));
+        QCOMPARE(catalogChanges(*fixture_), beforeChanges);
+    }
+    void selectExperimentFile_data() {
+        QTest::addColumn<QString>("scenario");
+        QTest::newRow("open-empty-workspace") << QString("empty");
+        QTest::newRow("switch-open-experiment") << QString("switch");
+        QTest::newRow("save-before-switch") << QString("save");
+        QTest::newRow("cancel-dirty-switch") << QString("cancel");
+        QTest::newRow("damaged-json") << QString("broken");
+        QTest::newRow("unsupported-version") << QString("version");
+        QTest::newRow("manifest-disappears-after-selection") << QString("removed");
+        QTest::newRow("unreadable-source") << QString("source");
+    }
+    void selectExperimentFile() {
+        QFETCH(QString, scenario);
+        const bool hasExperiment = scenario != "empty";
+        const bool shouldOpen = !hasExperiment || scenario == "switch" || scenario == "save";
+        const bool dirty = hasExperiment && scenario != "switch";
+        if (hasExperiment)
+            QVERIFY(fixture_->create());
+        const Experiment previous = fixture_->service->current().value_or(Experiment{});
+
+        const QString directory = fixture_->temp.filePath(QStringLiteral("папка эксперимента"));
+        QVERIFY(QDir().mkpath(directory));
+        const QString path = QDir(directory).filePath("experiment.json");
+        const QByteArray source = "int main() { return 17; }\n";
+        if (scenario != "source")
+            QVERIFY(writeBytes(QDir(directory).filePath("main.cpp"), source));
+        auto manifest = candidateManifest();
+        if (scenario == "version")
+            manifest["formatVersion"] = 2;
+        QVERIFY(writeBytes(path,
+                           scenario == "broken" ? QByteArray("{broken") : QJsonDocument(manifest).toJson()));
+
+        int pickCount = 0;
+        bool removed = false;
+        ExperimentWindow ui(*fixture_, [&](QWidget *, const QString &) {
+            ++pickCount;
+            if (scenario == "removed")
+                removed = QFile::remove(path);
+            return path;
+        });
+        auto &window = ui.window;
+        window.show();
+        window.setPage(hasExperiment ? 1 : 2);
+        auto *workspace = window.findChild<WorkspaceWidget *>();
+        auto *tabs = workspace->findChild<QTabWidget *>("editorTabs");
+        auto *editor = qobject_cast<CodeEditor *>(tabs->currentWidget());
+        QCOMPARE(editor != nullptr, hasExperiment);
+        const QString original = editor ? editor->toPlainText() : QString{};
+        if (dirty)
+            editor->appendPlainText("// keep my draft");
+        const QString draft = editor ? editor->toPlainText() : QString{};
+        auto *size = workspace->findChild<QSpinBox *>("problemSize");
+        size->setValue(51);
+        workspace->appendOutput("Current console\n", 0);
+        auto *console =
+            qobject_cast<QPlainTextEdit *>(workspace->findChild<QTabWidget *>("consoleTabs")->widget(0));
+        const auto beforeChanges = catalogChanges(*fixture_);
+        QVERIFY(beforeChanges >= 0);
+        QSignalSpy changed(fixture_->service.get(), &ExperimentService::changed);
+        auto *open = window.findChild<QPushButton *>(hasExperiment ? "browseExperimentButton"
+                                                                   : "openFromEmptyWorkspaceButton");
+        QVERIFY(open && open->isVisible());
+        const auto observed =
+            exerciseFileDialog(open, {}, scenario == "save" ? QMessageBox::Save : QMessageBox::Cancel);
+        QCOMPARE(pickCount, 1);
+        QVERIFY(!observed.fileDialogSeen && !observed.timedOut);
+        if (scenario == "removed")
+            QVERIFY(removed);
+        QCOMPARE(observed.messages.size(), scenario == "empty" || scenario == "switch" ? 0 : 1);
+        const QString message = observed.messages.value(0);
+        if (scenario == "broken")
+            QVERIFY(message.contains(QStringLiteral("Некорректный JSON")));
+        if (scenario == "version")
+            QVERIFY(message.contains(QStringLiteral("Версия формата 2")));
+        if (scenario == "removed")
+            QVERIFY(message.contains(QStringLiteral("не найден")));
+        if (scenario == "source")
+            QVERIFY(message.contains("main.cpp"));
+        if (scenario == "cancel" || scenario == "save")
+            QVERIFY(message.contains(QStringLiteral("Сохранить исходные файлы")));
+
+        QVERIFY(fixture_->service->current());
+        auto *selector = window.findChild<QComboBox *>("experimentSelector");
+        auto *navigation = window.findChild<QListWidget *>("navigation");
+        if (shouldOpen) {
+            const auto id = manifest.value("id").toString();
+            QCOMPARE(changed.size(), 1);
+            QCOMPARE(fixture_->service->current()->id, id);
+            QCOMPARE(selector->currentData().toString(), id);
+            QCOMPARE(navigation->currentRow(), 2);
+            QVERIFY(!workspace->findChild<QWidget *>("emptyWorkspace")->isVisible());
+            auto *openedEditor = qobject_cast<CodeEditor *>(tabs->currentWidget());
+            QVERIFY(openedEditor);
+            QCOMPARE(openedEditor->toPlainText(), QString::fromUtf8(source));
+            QVERIFY(!workspace->hasChanges());
+            QCOMPARE(catalogChanges(*fixture_) > beforeChanges, true);
+            if (scenario == "save") {
+                QFile saved(QDir(previous.directory).filePath("src/sequential/main.cpp"));
+                QVERIFY(saved.open(QIODevice::ReadOnly));
+                QCOMPARE(QString::fromUtf8(saved.readAll()), draft);
+            }
+        } else {
+            QCOMPARE(changed.size(), 0);
+            QCOMPARE(fixture_->service->current()->id, previous.id);
+            QCOMPARE(selector->currentData().toString(), previous.id);
+            QCOMPARE(navigation->currentRow(), 1);
+            QCOMPARE(tabs->currentWidget(), editor);
+            QCOMPARE(editor->toPlainText(), draft);
+            QVERIFY(workspace->hasChanges());
+            QCOMPARE(size->value(), 51);
+            QCOMPARE(console->toPlainText(), QString("Current console\n"));
+            QCOMPARE(catalogChanges(*fixture_), beforeChanges);
+            QCOMPARE(fixture_->service->readSource("src/sequential/main.cpp", &fixture_->error), original);
+        }
+    }
+    void createCloseReopenExperiment_data() {
+        QTest::addColumn<QString>("variant");
+        QTest::newRow("valid-manifest") << QString("valid");
+        QTest::newRow("recover-from-malformed-json") << QString("malformed");
+        QTest::newRow("recover-from-unsupported-version") << QString("version");
+    }
+    void createCloseReopenExperiment() {
+        QFETCH(QString, variant);
+        const QString name = QStringLiteral("Повторное открытие");
+        const QString description = QStringLiteral("Проверка жизненного цикла");
+        QString path;
+        int picks = 0;
+        ExperimentWindow ui(*fixture_, [&](QWidget *, const QString &) {
+            ++picks;
+            return path;
+        });
+        ui.settings.setValue("experimentsDirectory", fixture_->temp.path());
+        auto &window = ui.window;
+        window.show();
+        window.setPage(2);
+
+        auto *workspace = window.findChild<WorkspaceWidget *>();
+        auto *empty = workspace->findChild<QWidget *>("emptyWorkspace");
+        auto *tabs = workspace->findChild<QTabWidget *>("editorTabs");
+        auto *files = workspace->findChild<QTreeWidget *>("fileTree");
+        auto *selector = window.findChild<QComboBox *>("experimentSelector");
+        auto *list = window.findChild<QTableWidget *>("experimentList");
+        QVERIFY(empty->isVisible());
+        auto *create = empty->findChild<QPushButton *>("primaryButton");
+        QVERIFY(create && create->isVisible());
+        QTimer createDialog;
+        connect(&createDialog, &QTimer::timeout, &window, [&] {
+            auto *dialog = qobject_cast<ExperimentDialog *>(QApplication::activeModalWidget());
+            if (!dialog)
+                return;
+            createDialog.stop();
+            dialog->findChild<QLineEdit *>("experimentName")->setText(name);
+            dialog->findChild<QTextEdit *>()->setPlainText(description);
+            dialog->findChild<QDialogButtonBox *>()->button(QDialogButtonBox::Save)->click();
+            if (dialog->isVisible())
+                dialog->reject();
+        });
+        createDialog.start(5);
+        QTest::mouseClick(create, Qt::LeftButton);
+        createDialog.stop();
+        QVERIFY(fixture_->service->current());
+        const Experiment created = *fixture_->service->current();
+        QCOMPARE(created.name, name);
+        QCOMPARE(created.description, description);
+        QCOMPARE(created.implementations.size(), 1);
+        const auto &implementation = created.implementations.first();
+        QCOMPARE(implementation.technology, Technology::Sequential);
+        const QString relative = QStringLiteral("src/sequential/main.cpp");
+        QCOMPARE(implementation.sourceFiles, QStringList{relative});
+        path = QDir(created.directory).filePath("experiment.json");
+        QVERIFY(QFileInfo(QDir(created.directory).filePath(relative)).isFile());
+
+        auto *editor = qobject_cast<CodeEditor *>(tabs->currentWidget());
+        QVERIFY(editor && !editor->toPlainText().isEmpty());
+        const QString code = QStringLiteral("// Контрольный исходник\nint main() { return 0; }\n");
+        editor->selectAll();
+        editor->insertPlainText(code);
+        QVERIFY(workspace->saveAll());
+        QCOMPARE(fixture_->service->readSource(relative, &fixture_->error), code);
+        QFile metadata(path);
+        QVERIFY(metadata.open(QIODevice::ReadOnly));
+        const QByteArray manifestBytes = metadata.readAll();
+        metadata.close();
+        const auto manifest = QJsonDocument::fromJson(manifestBytes).object();
+        QCOMPARE(manifest.value("formatVersion").toInt(), 1);
+        QCOMPARE(manifest.value("id").toString(), created.id);
+
+        auto *size = workspace->findChild<QSpinBox *>("problemSize");
+        auto *arguments = workspace->findChild<QLineEdit *>("runArguments");
+        size->setValue(31);
+        arguments->setText("\"two words\"");
+        const auto changesBeforeClose = catalogChanges(*fixture_);
+        QSignalSpy changed(fixture_->service.get(), &ExperimentService::changed);
+        const auto closed =
+            exerciseFileDialog(workspace->findChild<QPushButton *>("closeExperimentButton"), {});
+        QVERIFY(!closed.timedOut && closed.messages.isEmpty());
+        QCOMPARE(changed.size(), 1);
+        QVERIFY(!fixture_->service->current());
+        QVERIFY(window.isVisible() && empty->isVisible());
+        QCOMPARE(tabs->count(), 0);
+        QCOMPARE(files->topLevelItemCount(), 0);
+        QCOMPARE(selector->currentIndex(), -1);
+        QCOMPARE(list->rowCount(), 1);
+        QCOMPARE(catalogChanges(*fixture_), changesBeforeClose);
+
+        auto *open = empty->findChild<QPushButton *>("openFromEmptyWorkspaceButton");
+        if (variant != "valid") {
+            auto incompatible = manifest;
+            incompatible["formatVersion"] = 2;
+            QVERIFY(writeBytes(path, variant == "malformed" ? QByteArray("{broken")
+                                                            : QJsonDocument(incompatible).toJson()));
+            const auto rejected = exerciseFileDialog(open, {});
+            QVERIFY(!rejected.timedOut);
+            QCOMPARE(rejected.messages.size(), 1);
+            QVERIFY(rejected.messages.first().contains(variant == "malformed"
+                                                           ? QStringLiteral("Некорректный JSON")
+                                                           : QStringLiteral("Версия формата 2")));
+            QVERIFY(!fixture_->service->current() && empty->isVisible());
+            QCOMPARE(changed.size(), 1);
+            QCOMPARE(list->rowCount(), 1);
+            QCOMPARE(catalogChanges(*fixture_), changesBeforeClose);
+            QVERIFY(writeBytes(path, manifestBytes));
+        }
+        const auto opened = exerciseFileDialog(open, {});
+        QVERIFY(!opened.timedOut && opened.messages.isEmpty());
+        QCOMPARE(picks, variant == "valid" ? 1 : 2);
+        QCOMPARE(changed.size(), 2);
+        QVERIFY(fixture_->service->current());
+        const auto &restored = *fixture_->service->current();
+        QCOMPARE(restored.id, created.id);
+        QCOMPARE(restored.name, name);
+        QCOMPARE(restored.description, description);
+        QCOMPARE(restored.implementations.first().id, implementation.id);
+        QCOMPARE(selector->currentData().toString(), created.id);
+        QCOMPARE(selector->count(), 1);
+        QCOMPARE(list->rowCount(), 1);
+        QCOMPARE(list->item(0, 0)->text(), name);
+        QCOMPARE(files->topLevelItem(0)->child(0)->text(0), QString("main.cpp"));
+        auto *reopenedEditor = qobject_cast<CodeEditor *>(tabs->currentWidget());
+        QVERIFY(reopenedEditor);
+        QCOMPARE(reopenedEditor->toPlainText(), code);
+        QCOMPARE(size->value(), 31);
+        QCOMPARE(arguments->text(), QString("\"two words\""));
+    }
+    void closeExperimentWithDraft_data() {
+        QTest::addColumn<QString>("mode");
+        QTest::newRow("clean") << QString("clean");
+        QTest::newRow("save") << QString("save");
+        QTest::newRow("discard") << QString("discard");
+        QTest::newRow("cancel") << QString("cancel");
+        QTest::newRow("write-failure") << QString("file-error");
+        QTest::newRow("catalog-failure") << QString("catalog-error");
+    }
+    void closeExperimentWithDraft() {
+        QFETCH(QString, mode);
+        QVERIFY(fixture_->create());
+        const Experiment original = *fixture_->service->current();
+        const QString relative = QStringLiteral("src/sequential/main.cpp");
+        const QString path = QDir(original.directory).filePath(relative);
+        const QString savedText = fixture_->service->readSource(relative, &fixture_->error);
+        ExperimentWindow ui(*fixture_);
+        auto &window = ui.window;
+        window.show();
+        window.setPage(2);
+        auto *workspace = window.findChild<WorkspaceWidget *>();
+        auto *tabs = workspace->findChild<QTabWidget *>("editorTabs");
+        auto *editor = qobject_cast<CodeEditor *>(tabs->currentWidget());
+        QVERIFY(editor);
+        if (mode != "clean")
+            editor->appendPlainText("// unsaved draft");
+        const QString draft = editor->toPlainText();
+        const auto permissions = QFile::permissions(path);
+        auto restorePermissions = qScopeGuard([&] {
+            if (mode == "file-error")
+                QFile::setPermissions(path, permissions);
+        });
+        if (mode == "file-error")
+            QVERIFY(QFile::setPermissions(path, QFileDevice::ReadOwner | QFileDevice::ReadUser));
+        if (mode == "catalog-error") {
+            QSqlQuery trigger(fixture_->db.database());
+            QVERIFY(trigger.exec("CREATE TRIGGER refuse_experiment_save BEFORE UPDATE ON experiments "
+                                 "BEGIN SELECT RAISE(ABORT, 'test database write refused'); END"));
+        }
+        const bool staysOpen = mode == "cancel" || mode.endsWith("-error");
+        const auto answer = mode == "discard"  ? QMessageBox::Discard
+                            : mode == "cancel" ? QMessageBox::Cancel
+                                               : QMessageBox::Save;
+        const auto beforeChanges = catalogChanges(*fixture_);
+        QSignalSpy changed(fixture_->service.get(), &ExperimentService::changed);
+        auto *close = workspace->findChild<QPushButton *>("closeExperimentButton");
+        QVERIFY(close && close->isVisible());
+        const auto observed = exerciseFileDialog(close, {}, answer);
+        QVERIFY(!observed.timedOut);
+        QCOMPARE(observed.messages.size(), mode == "clean" ? 0 : mode.endsWith("-error") ? 2 : 1);
+        if (mode == "file-error")
+            QVERIFY(observed.messages.last().contains(QStringLiteral("Не удалось сохранить файл")));
+        if (mode == "catalog-error")
+            QVERIFY(observed.messages.last().contains("test database write refused"));
+        QVERIFY(window.isVisible());
+        QCOMPARE(fixture_->service->current().has_value(), staysOpen);
+        QCOMPARE(changed.size(), staysOpen ? 0 : 1);
+        QCOMPARE(workspace->findChild<QWidget *>("emptyWorkspace")->isVisible(), !staysOpen);
+        if (staysOpen) {
+            QCOMPARE(fixture_->service->current()->id, original.id);
+            QCOMPARE(tabs->currentWidget(), editor);
+            QCOMPARE(editor->toPlainText(), draft);
+            QVERIFY(workspace->hasChanges());
+        }
+        if (mode != "save")
+            QCOMPARE(catalogChanges(*fixture_), beforeChanges);
+        const auto catalog = fixture_->experiments.list();
+        QCOMPARE(catalog.size(), 1);
+        QCOMPARE(catalog.first().id, original.id);
+        if (mode == "catalog-error")
+            QCOMPARE(catalog.first().updatedAt, original.updatedAt);
+        QFile file(path);
+        QVERIFY(file.open(QIODevice::ReadOnly));
+        const QString expected = mode == "save" || mode == "catalog-error" ? draft : savedText;
+        QCOMPARE(QString::fromUtf8(file.readAll()), expected);
+    }
+    void reopenAfterRecreatingServicesKeepsCatalogIdentity() {
+        const QString databasePath = fixture_->temp.filePath("restart.sqlite");
+        const QString relative = QStringLiteral("src/sequential/main.cpp");
+        const QString code = QStringLiteral("// Сохранённый файл\nint main() { return 0; }\n");
+        Experiment created;
+        {
+            DatabaseManager database;
+            QVERIFY(database.open(databasePath, &fixture_->error));
+            ExperimentRepository repository(database.database());
+            ExperimentService service(repository);
+            QVERIFY(service.create(QStringLiteral("Эксперимент после перезапуска"),
+                                   QStringLiteral("Описание"), fixture_->temp.path(), &fixture_->error));
+            QVERIFY(service.saveSource(relative, code, &fixture_->error));
+            created = *service.current();
+            service.closeCurrent();
+            QVERIFY(!service.current());
+        }
+        DatabaseManager reopenedDatabase;
+        QVERIFY(reopenedDatabase.open(databasePath, &fixture_->error));
+        ExperimentRepository repository(reopenedDatabase.database());
+        ExperimentService reopened(repository);
+        QVERIFY(!reopened.current());
+        QCOMPARE(reopened.list().size(), 1);
+        QCOMPARE(reopened.list().first().id, created.id);
+        for (int attempt = 0; attempt < 2; ++attempt) {
+            QVERIFY2(reopened.open(QDir(created.directory).filePath("experiment.json"), &fixture_->error),
+                     qPrintable(fixture_->error));
+            QCOMPARE(reopened.current()->id, created.id);
+            QCOMPARE(reopened.current()->name, created.name);
+            QCOMPARE(reopened.current()->description, created.description);
+            QCOMPARE(reopened.current()->implementations.first().id, created.implementations.first().id);
+            QCOMPARE(reopened.readSource(relative, &fixture_->error), code);
+            reopened.closeCurrent();
+        }
+        QCOMPARE(reopened.list().size(), 1);
+        QSqlQuery implementation(reopenedDatabase.database());
+        QVERIFY(implementation.exec("SELECT id, experiment_id FROM implementations"));
+        QVERIFY(implementation.next());
+        QCOMPARE(implementation.value(0).toString(), created.implementations.first().id);
+        QCOMPARE(implementation.value(1).toString(), created.id);
+        QVERIFY(!implementation.next());
+    }
+    void failedOpenKeepsUnsavedEditorAndWorkspace() {
+        QVERIFY(fixture_->create());
+        const Experiment invalid = *fixture_->service->current();
+        QVERIFY(fixture_->create());
+        const auto currentId = fixture_->service->current()->id;
+        EnvironmentService environment;
+        ExecutionService execution(fixture_->runs, fixture_->temp.filePath("runs"),
+                                   std::make_unique<SequentialBackend>());
+        RunHistoryService history(fixture_->runs);
+        SystemInfoService system;
+        QSettings settings(fixture_->temp.filePath("settings.ini"), QSettings::IniFormat);
+        MainWindow window(*fixture_->service, environment, execution, history, system, settings);
+        window.show();
+        window.setPage(2);
+
+        auto *workspace = window.findChild<WorkspaceWidget *>();
+        auto *tabs = workspace->findChild<QTabWidget *>("editorTabs");
+        auto *editor = qobject_cast<CodeEditor *>(tabs->currentWidget());
+        QVERIFY(editor);
+        const auto originalText = editor->toPlainText();
+        editor->appendPlainText("// unsaved work");
+        const QString draft = editor->toPlainText();
+        auto *size = workspace->findChild<QSpinBox *>("problemSize");
+        size->setValue(57);
+        workspace->appendOutput("Console content\n", 0);
+        auto *selector = window.findChild<QComboBox *>("experimentSelector");
+        QCOMPARE(selector->currentData().toString(), currentId);
+        const int target = selector->findData(invalid.id);
+        QVERIFY(target >= 0);
+        QVERIFY(writeBytes(QDir(invalid.directory).filePath("experiment.json"), "{broken"));
+
+        QStringList messages;
+        bool selectionWasStable = false;
+        QTimer dialogAnswer;
+        dialogAnswer.setInterval(5);
+        connect(&dialogAnswer, &QTimer::timeout, &window, [&] {
+            auto *dialog = qobject_cast<QMessageBox *>(QApplication::activeModalWidget());
+            if (!dialog)
+                return;
+            messages.append(dialog->text());
+            selectionWasStable = selector->currentData().toString() == currentId;
+            if (auto *ok = dialog->button(QMessageBox::Ok))
+                ok->click();
+            else
+                dialog->reject();
+        });
+        QSignalSpy changed(fixture_->service.get(), &ExperimentService::changed);
+        dialogAnswer.start();
+        QTest::keyClick(selector, target < selector->currentIndex() ? Qt::Key_Up : Qt::Key_Down);
+        dialogAnswer.stop();
+        QCOMPARE(messages.size(), 1);
+        QVERIFY(messages.first().contains(QStringLiteral("Некорректный JSON")));
+        QVERIFY(selectionWasStable);
+        QCOMPARE(changed.size(), 0);
+        QCOMPARE(fixture_->service->current()->id, currentId);
+        QCOMPARE(fixture_->experiments.list().size(), 2);
+        QCOMPARE(selector->currentData().toString(), currentId);
+        QCOMPARE(tabs->currentWidget(), editor);
+        QCOMPARE(editor->toPlainText(), draft);
+        QVERIFY(workspace->hasChanges());
+        QCOMPARE(size->value(), 57);
+        auto *console = workspace->findChild<QTabWidget *>("consoleTabs");
+        QCOMPARE(qobject_cast<QPlainTextEdit *>(console->widget(0))->toPlainText(),
+                 QString("Console content\n"));
+        QCOMPARE(fixture_->service->readSource("src/sequential/main.cpp", &fixture_->error), originalText);
+    }
+};
+QTEST_MAIN(ParallelLabTests)
+#include "tst_ParallelLab.moc"

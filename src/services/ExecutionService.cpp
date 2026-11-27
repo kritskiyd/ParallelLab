@@ -1,0 +1,191 @@
+#include "ExecutionService.h"
+#include "ExperimentService.h"
+#include <QCryptographicHash>
+#include <QDir>
+#include <QFile>
+#include <QFileInfo>
+#include <QJsonDocument>
+#include <QLoggingCategory>
+#include <QSaveFile>
+#include <QTimer>
+#include <algorithm>
+namespace pl {
+Q_LOGGING_CATEGORY(executionLog, "parallellab.execution")
+ExecutionService::ExecutionService(RunRepository &repository, QString directory,
+                                   std::unique_ptr<IExecutionBackend> backend, QObject *parent)
+    : QObject(parent), repository_(repository), runDirectory_(std::move(directory)),
+      backend_(std::move(backend)) {
+    connect(&runner_, &ProcessRunner::finished, this, &ExecutionService::processFinished);
+    nextRun_.setSingleShot(true);
+    connect(&nextRun_, &QTimer::timeout, this, &ExecutionService::runNext);
+    connect(&runner_, &ProcessRunner::output, this, [this](const QByteArray &data, bool error) {
+        const QString text = error ? stderrDecoder_(data) : stdoutDecoder_(data);
+        emit output(text, state_ == ExecutionState::Compiling ? 2 : (error ? 1 : 0));
+    });
+}
+void ExecutionService::setState(ExecutionState state) {
+    state_ = state;
+    qCDebug(executionLog) << "Execution state:" << static_cast<int>(state);
+    emit stateChanged(state);
+}
+bool ExecutionService::start(const Experiment &e, const RunConfiguration &c,
+                             const ToolchainConfiguration &toolchain, QString *error) {
+    auto fail = [&](const QString &message) {
+        if (error)
+            *error = message;
+        return false;
+    };
+    if (busy())
+        return fail(QStringLiteral("Выполнение уже идёт."));
+    if (c.environment != ExecutionEnvironment::Native)
+        return fail(
+            QStringLiteral("Выполнение экспериментов в Docker ещё не реализовано. Используйте Native."));
+    if (!toolchain.available)
+        return fail(QStringLiteral("Сначала проверьте компилятор в разделе «Окружение»."));
+    if (c.size < 1 || c.size > 4096 || c.repetitions < 1 || c.repetitions > 30 || c.timeoutMs < 100 ||
+        c.timeoutMs > 300000 || c.arguments.join(' ').size() > 8192)
+        return fail(QStringLiteral("Параметры запуска вне допустимого диапазона."));
+    if (e.implementations.isEmpty() || e.implementations[0].technology != backend_->technology())
+        return fail(QStringLiteral("Реализация не поддерживается."));
+    result_ = {};
+    result_.id = newId();
+    result_.experimentId = e.id;
+    result_.experimentName = e.name;
+    result_.implementationId = e.implementations[0].id;
+    result_.configuration = c;
+    result_.snapshot = captureSystem();
+    result_.createdAt = QDateTime::currentDateTimeUtc();
+    result_.compilerName = toolchain.compilerPath;
+    result_.compilerVersion = toolchain.compilerVersion;
+    result_.compilerFlags = {"-std=c++20", "-O2", "-Wall", "-Wextra"};
+    workingDirectory_ = QDir(runDirectory_).filePath(result_.id + "/source");
+    result_.sourceDirectory = workingDirectory_;
+    if (!QDir().mkpath(workingDirectory_))
+        return fail(QStringLiteral("Не удалось создать каталог запуска."));
+    QCryptographicHash hash(QCryptographicHash::Sha256);
+    QStringList sources;
+    for (const auto &relative : e.implementations[0].sourceFiles) {
+        const QString path = ExperimentService::checkedSourcePath(e, relative);
+        QFile f(path);
+        if (path.isEmpty() || !f.open(QIODevice::ReadOnly) || f.size() > 4 * 1024 * 1024)
+            return fail(QStringLiteral("Не удалось получить исходный файл."));
+        const QByteArray data = f.readAll();
+        const QString destination = QDir(workingDirectory_).filePath(relative);
+        if (!QDir().mkpath(QFileInfo(destination).absolutePath()))
+            return fail(QStringLiteral("Не удалось создать каталог снимка."));
+        QSaveFile copy(destination);
+        if (!copy.open(QIODevice::WriteOnly) || copy.write(data) != data.size() || !copy.commit())
+            return fail(QStringLiteral("Не удалось сохранить снимок исходников."));
+        hash.addData(relative.toUtf8());
+        hash.addData(QByteArray(1, '\0'));
+        hash.addData(QByteArray::number(data.size()));
+        hash.addData(QByteArray(1, '\0'));
+        hash.addData(data);
+        const QString suffix = QFileInfo(relative).suffix().toLower();
+        if (suffix == "cpp" || suffix == "cc" || suffix == "cxx")
+            sources.append(relative);
+    }
+    if (sources.isEmpty())
+        return fail(QStringLiteral("Нет файлов C++ для компиляции."));
+    result_.sourceHash = QString::fromLatin1(hash.result().toHex());
+    qCInfo(executionLog) << "Starting run" << result_.id << "with" << c.repetitions << "repetitions";
+    repetition_ = 0;
+    setState(ExecutionState::Compiling);
+    emit output(QStringLiteral("Начало компиляции\n"), 2);
+    launch(backend_->compileCommand(toolchain.compilerPath, sources, workingDirectory_), 30000);
+    return true;
+}
+void ExecutionService::launch(const ProcessCommand &c, int timeoutMs) {
+    stdoutDecoder_.resetState();
+    stderrDecoder_.resetState();
+    QStringList quoted;
+    for (const auto &a : c.arguments)
+        quoted.append('"' + QString(a).replace('"', "\\\"") + '"');
+    emit output('"' + c.program + "\" " + quoted.join(' ') + "\n", 2);
+    runner_.start(c.program, c.arguments, c.workingDirectory, timeoutMs,
+                  toolchainEnvironment(result_.compilerName));
+}
+void ExecutionService::runNext() {
+    if (!busy())
+        return;
+    setState(ExecutionState::Running);
+    ++repetition_;
+    emit output(QStringLiteral("\nПовтор %1 / %2\n").arg(repetition_).arg(result_.configuration.repetitions),
+                0);
+    launch(backend_->runCommand(workingDirectory_, result_.configuration), result_.configuration.timeoutMs);
+}
+void ExecutionService::processFinished(const ProcessOutcome &o) {
+    const bool compiling = state_ == ExecutionState::Compiling;
+    QString out = QString::fromUtf8(o.standardOutput), err = QString::fromUtf8(o.standardError);
+    if (o.truncated)
+        err += QStringLiteral("\nВывод усечён: лимит 256 КиБ на процесс.\n");
+    if (!o.error.isEmpty())
+        err += '\n' + o.error;
+    if (compiling)
+        result_.buildOutput = out + err;
+    else {
+        if (result_.standardOutput.size() < 256 * 1024)
+            result_.standardOutput += (QStringLiteral("\n[Повтор %1]\n").arg(repetition_) + out)
+                                          .left(256 * 1024 - result_.standardOutput.size());
+        if (result_.standardError.size() < 256 * 1024)
+            result_.standardError += err.left(256 * 1024 - result_.standardError.size());
+    }
+    ExecutionState outcome = ExecutionState::Completed;
+    if (o.cancelled)
+        outcome = ExecutionState::Cancelled;
+    else if (o.timedOut)
+        outcome = ExecutionState::TimedOut;
+    else if (o.crashed || o.exitCode != 0 || !o.started || !o.error.isEmpty())
+        outcome = ExecutionState::Failed;
+    result_.exitCode = o.exitCode;
+    if (!compiling) {
+        RunSample sample;
+        sample.repetitionIndex = repetition_;
+        sample.status = outcome;
+        sample.exitCode = o.exitCode;
+        if (outcome == ExecutionState::Completed)
+            sample.executionTimeMs = o.elapsedMs;
+        result_.samples.append(sample);
+    }
+    if (outcome != ExecutionState::Completed) {
+        finish(outcome);
+        return;
+    }
+    if (compiling || repetition_ < result_.configuration.repetitions)
+        nextRun_.start(0);
+    else
+        finish(ExecutionState::Completed);
+}
+void ExecutionService::finish(ExecutionState state) {
+    nextRun_.stop();
+    result_.status = state;
+    if (state == ExecutionState::Completed) {
+        QVector<double> times;
+        for (const auto &s : result_.samples)
+            if (s.executionTimeMs)
+                times.append(*s.executionTimeMs);
+        std::sort(times.begin(), times.end());
+        const auto n = times.size();
+        if (n > 0)
+            result_.representativeTimeMs = n % 2 ? times[n / 2] : (times[n / 2 - 1] + times[n / 2]) / 2;
+    }
+    QString error;
+    const bool saved = repository_.save(result_, &error);
+    qCInfo(executionLog) << "Finished run" << result_.id << "state" << static_cast<int>(state) << "exit code"
+                         << result_.exitCode << "persisted" << saved;
+    setState(state);
+    emit output(QStringLiteral("\n%1; код завершения: %2\n").arg(stateName(state)).arg(result_.exitCode),
+                state == ExecutionState::Completed ? 0 : 1);
+    if (!saved)
+        emit storageError(QStringLiteral("Результат не сохранён в SQLite: ") + error);
+    emit finished(result_);
+}
+void ExecutionService::cancel() {
+    if (!busy())
+        return;
+    if (runner_.busy())
+        runner_.cancel();
+    else
+        finish(ExecutionState::Cancelled);
+}
+} // namespace pl

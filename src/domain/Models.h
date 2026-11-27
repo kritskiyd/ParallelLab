@@ -1,0 +1,74 @@
+#pragma once
+#include <QDateTime>
+#include <QJsonObject>
+#include <QMetaType>
+#include <QStringList>
+#include <QVector>
+#include <optional>
+
+namespace pl {
+enum class Technology { Sequential, OpenMP, MPI, CudaTranslator, CudaNative };
+enum class ExecutionEnvironment { Native, Docker };
+enum class ExecutionState { Idle, Compiling, Running, Completed, Failed, Cancelled, TimedOut };
+QString technologyName(Technology technology);
+QString executionEnvironmentName(ExecutionEnvironment environment);
+QString stateName(ExecutionState state);
+QString newId();
+struct Implementation {
+    QString id;
+    Technology technology = Technology::Sequential;
+    QStringList sourceFiles;
+};
+struct Experiment {
+    QString id, name, description;
+    QString task = QStringLiteral("matrix_multiplication");
+    QString directory;
+    QDateTime createdAt, updatedAt;
+    QVector<Implementation> implementations;
+    int formatVersion = 1;
+};
+struct RunConfiguration {
+    ExecutionEnvironment environment = ExecutionEnvironment::Native;
+    int size = 100;
+    int repetitions = 1;
+    int timeoutMs = 10000;
+    QStringList arguments;
+    QJsonObject toJson() const;
+};
+struct SystemSnapshot {
+    QString id, cpuModel;
+    int logicalCores = 0;
+    std::optional<int> physicalCores;
+    std::optional<qint64> ramBytes;
+    QString gpuModel, osName, osVersion, architecture;
+    QDateTime capturedAt;
+    QJsonObject toJson() const;
+};
+struct ToolchainConfiguration {
+    QString compilerPath, compilerVersion;
+    bool available = false;
+    QString diagnostic;
+};
+struct RunSample {
+    int repetitionIndex = 0;
+    std::optional<double> executionTimeMs;
+    ExecutionState status = ExecutionState::Idle;
+    int exitCode = -1;
+};
+struct RunResult {
+    QString id, experimentId, implementationId, experimentName;
+    Technology technology = Technology::Sequential;
+    RunConfiguration configuration;
+    QString sourceHash, sourceDirectory, compilerName, compilerVersion;
+    QStringList compilerFlags;
+    SystemSnapshot snapshot;
+    ExecutionState status = ExecutionState::Idle;
+    std::optional<double> representativeTimeMs;
+    int exitCode = -1;
+    QString standardOutput, standardError, buildOutput;
+    QVector<RunSample> samples;
+    QDateTime createdAt;
+};
+} // namespace pl
+Q_DECLARE_METATYPE(pl::ExecutionState)
+Q_DECLARE_METATYPE(pl::RunResult)

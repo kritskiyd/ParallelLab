@@ -1,0 +1,585 @@
+#include "MainWindow.h"
+#include "experiments/ExperimentDialog.h"
+#include "workspace/WorkspaceWidget.h"
+#include <QCloseEvent>
+#include <QComboBox>
+#include <QDir>
+#include <QFileDialog>
+#include <QHeaderView>
+#include <QJsonDocument>
+#include <QLabel>
+#include <QLineEdit>
+#include <QListWidget>
+#include <QMessageBox>
+#include <QPainter>
+#include <QPlainTextEdit>
+#include <QPushButton>
+#include <QScrollArea>
+#include <QSettings>
+#include <QSplitter>
+#include <QStackedWidget>
+#include <QStandardPaths>
+#include <QStatusBar>
+#include <QStyle>
+#include <QTableWidget>
+#include <QVBoxLayout>
+namespace pl {
+namespace {
+QString pickExperimentManifest(QWidget *parent, const QString &directory) {
+    QFileDialog chooser(parent, QStringLiteral("Открыть эксперимент"), directory,
+                        QStringLiteral("Манифест эксперимента (*.json)"));
+    chooser.setObjectName("experimentFileDialog");
+    chooser.setAcceptMode(QFileDialog::AcceptOpen);
+    chooser.setFileMode(QFileDialog::ExistingFile);
+    chooser.setOption(QFileDialog::ReadOnly);
+    return chooser.exec() == QDialog::Accepted ? chooser.selectedFiles().value(0) : QString{};
+}
+
+constexpr int experimentPathRole = Qt::UserRole + 1;
+class EmptyTable final : public QTableWidget {
+  public:
+    using QTableWidget::QTableWidget;
+
+  protected:
+    void paintEvent(QPaintEvent *event) override {
+        QTableWidget::paintEvent(event);
+        if (rowCount() == 0) {
+            QPainter painter(viewport());
+            painter.setPen(QColor("#617080"));
+            painter.drawText(viewport()->rect(), Qt::AlignCenter, QStringLiteral("Записей пока нет"));
+        }
+    }
+};
+QLabel *heading(const QString &text) {
+    auto *label = new QLabel(text);
+    label->setObjectName("pageTitle");
+    return label;
+}
+QLabel *section(const QString &text) {
+    auto *label = new QLabel(text);
+    label->setObjectName("sectionTitle");
+    return label;
+}
+QTableWidget *table(const QStringList &headers) {
+    auto *t = new EmptyTable(0, headers.size());
+    t->setHorizontalHeaderLabels(headers);
+    t->verticalHeader()->hide();
+    t->setEditTriggers(QAbstractItemView::NoEditTriggers);
+    t->setSelectionBehavior(QAbstractItemView::SelectRows);
+    t->setSelectionMode(QAbstractItemView::SingleSelection);
+    t->setAlternatingRowColors(true);
+    t->setShowGrid(false);
+    t->horizontalHeader()->setSectionResizeMode(QHeaderView::ResizeToContents);
+    t->horizontalHeader()->setStretchLastSection(true);
+    t->verticalHeader()->setDefaultSectionSize(36);
+    return t;
+}
+QVBoxLayout *pageLayout(QWidget *page) {
+    auto *l = new QVBoxLayout(page);
+    l->setContentsMargins(24, 22, 24, 22);
+    l->setSpacing(14);
+    return l;
+}
+void cell(QTableWidget *t, int row, int column, const QString &text) {
+    t->setItem(row, column, new QTableWidgetItem(text));
+}
+QString timeText(const RunResult &r) {
+    return r.representativeTimeMs ? QString::number(*r.representativeTimeMs, 'f', 3)
+                                  : QStringLiteral("Нет измерения");
+}
+} // namespace
+MainWindow::MainWindow(ExperimentService &experiments, EnvironmentService &environment,
+                       ExecutionService &execution, RunHistoryService &history, SystemInfoService &system,
+                       QSettings &settings, QWidget *parent, ExperimentFilePicker filePicker)
+    : QMainWindow(parent), experiments_(experiments), environment_(environment), execution_(execution),
+      history_(history), system_(system), settings_(settings),
+      filePicker_(filePicker ? std::move(filePicker) : ExperimentFilePicker{pickExperimentManifest}) {
+    setWindowTitle(QStringLiteral("ParallelLab"));
+    setMinimumSize(1120, 720);
+    resize(1440, 900);
+    auto *central = new QWidget;
+    auto *shell = new QHBoxLayout(central);
+    shell->setContentsMargins(0, 0, 0, 0);
+    shell->setSpacing(0);
+    auto *sidebar = new QWidget;
+    sidebar->setObjectName("sidebar");
+    sidebar->setFixedWidth(232);
+    auto *side = new QVBoxLayout(sidebar);
+    side->setContentsMargins(14, 24, 14, 20);
+    side->setSpacing(12);
+    auto *brand = new QLabel("ParallelLab");
+    brand->setObjectName("brand");
+    side->addWidget(brand);
+    auto *subtitle = new QLabel(QStringLiteral("Вычислительная среда"));
+    subtitle->setObjectName("sidebarMuted");
+    side->addWidget(subtitle);
+    side->addSpacing(12);
+    selector_ = new QComboBox;
+    selector_->setObjectName("experimentSelector");
+    selector_->setToolTip(QStringLiteral("Текущий эксперимент"));
+    selector_->setMinimumContentsLength(14);
+    selector_->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
+    side->addWidget(selector_);
+    connect(selector_, &QComboBox::activated, this, [this](int index) {
+        const QString id = selector_->itemData(index).toString();
+        const QString path = selector_->itemData(index, experimentPathRole).toString();
+        selectCurrentExperiment();
+        if (!path.isEmpty() && (!experiments_.current() || experiments_.current()->id != id))
+            openExperiment(path);
+    });
+    navigation_ = new QListWidget;
+    navigation_->setObjectName("navigation");
+    navigation_->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+    navigation_->setWordWrap(true);
+    navigation_->setSpacing(3);
+    const QStringList labels{QStringLiteral("Главная"),         QStringLiteral("Эксперименты"),
+                             QStringLiteral("Рабочая область"), QStringLiteral("Результаты"),
+                             QStringLiteral("Анализ"),          QStringLiteral("Характеристики системы"),
+                             QStringLiteral("Окружение"),       QStringLiteral("Настройки")};
+    const QList<QStyle::StandardPixmap> icons{
+        QStyle::SP_DirHomeIcon,        QStyle::SP_DirIcon,
+        QStyle::SP_FileIcon,           QStyle::SP_FileDialogDetailedView,
+        QStyle::SP_FileDialogListView, QStyle::SP_ComputerIcon,
+        QStyle::SP_DriveNetIcon,       QStyle::SP_FileDialogContentsView};
+    for (int i = 0; i < labels.size(); ++i) {
+        auto *item = new QListWidgetItem(style()->standardIcon(icons[i]), labels[i], navigation_);
+        item->setSizeHint(QSize(200, i == 5 ? 48 : 38));
+    }
+    side->addWidget(navigation_, 1);
+    context_ = new QLabel;
+    context_->setTextFormat(Qt::PlainText);
+    context_->setObjectName("experimentContext");
+    context_->setWordWrap(true);
+    context_->setMinimumHeight(105);
+    side->addWidget(context_);
+    shell->addWidget(sidebar);
+    pages_ = new QStackedWidget;
+    shell->addWidget(pages_, 1);
+    setCentralWidget(central);
+    pages_->addWidget(makeDashboard());
+    pages_->addWidget(makeExperiments());
+    workspace_ = new WorkspaceWidget(experiments_);
+    pages_->addWidget(workspace_);
+    pages_->addWidget(makeResults());
+    auto *analysis = new QWidget;
+    auto *al = pageLayout(analysis);
+    al->addWidget(heading(QStringLiteral("Анализ")));
+    auto *later = new QLabel(QStringLiteral("Сравнение реализаций и графики доступны в следующей итерации."));
+    later->setWordWrap(true);
+    al->addWidget(later);
+    al->addStretch();
+    pages_->addWidget(analysis);
+    pages_->addWidget(makeSystem());
+    pages_->addWidget(makeEnvironment());
+    pages_->addWidget(makeSettings());
+    connect(navigation_, &QListWidget::currentRowChanged, pages_, &QStackedWidget::setCurrentIndex);
+    navigation_->setCurrentRow(0);
+    connect(&experiments_, &ExperimentService::changed, this, [this](const QString &firstSourceText) {
+        workspace_->refresh(firstSourceText);
+        refresh();
+    });
+    connect(workspace_, &WorkspaceWidget::dirtyChanged, this, &MainWindow::refreshContext);
+    connect(workspace_, &WorkspaceWidget::createExperimentRequested, this, &MainWindow::createExperiment);
+    connect(workspace_, &WorkspaceWidget::openExperimentRequested, this, &MainWindow::chooseExperimentFile);
+    connect(workspace_, &WorkspaceWidget::closeExperimentRequested, this, &MainWindow::closeExperiment);
+    connect(workspace_, &WorkspaceWidget::runRequested, this, &MainWindow::run);
+    connect(workspace_, &WorkspaceWidget::stopRequested, &execution_, &ExecutionService::cancel);
+    connect(&environment_, &EnvironmentService::changed, this, &MainWindow::refreshEnvironment);
+    connect(&execution_, &ExecutionService::output, workspace_, &WorkspaceWidget::appendOutput);
+    connect(&execution_, &ExecutionService::stateChanged, this, [this](ExecutionState state) {
+        workspace_->setExecutionState(state, environment_.toolchain().available);
+        refreshContext();
+    });
+    connect(&execution_, &ExecutionService::finished, this, [this](const RunResult &r) {
+        workspace_->showResult(r);
+        refreshResults();
+        refresh();
+    });
+    connect(&execution_, &ExecutionService::storageError, this, [this](const QString &message) {
+        QMessageBox::critical(this, QStringLiteral("Сохранение результата"), message);
+    });
+    statusBar()->showMessage(
+        QStringLiteral("Только доверенный локальный код. Выполнение не изолировано песочницей."));
+    workspace_->refresh();
+    refresh();
+    refreshEnvironment();
+}
+QWidget *MainWindow::makeDashboard() {
+    auto *page = new QWidget;
+    auto *layout = pageLayout(page);
+    auto *row = new QHBoxLayout;
+    row->addWidget(heading("ParallelLab"));
+    row->addStretch();
+    auto *create =
+        new QPushButton(style()->standardIcon(QStyle::SP_FileIcon), QStringLiteral("Новый эксперимент"));
+    create->setObjectName("primaryButton");
+    connect(create, &QPushButton::clicked, this, &MainWindow::createExperiment);
+    row->addWidget(create);
+    layout->addLayout(row);
+    auto *counts = new QHBoxLayout;
+    experimentCount_ = new QLabel;
+    runCount_ = new QLabel;
+    experimentCount_->setObjectName("statistic");
+    runCount_->setObjectName("statistic");
+    counts->addWidget(experimentCount_);
+    counts->addWidget(runCount_);
+    counts->addStretch();
+    openCurrent_ = new QPushButton(QStringLiteral("Открыть текущий"));
+    connect(openCurrent_, &QPushButton::clicked, this, [this] { setPage(2); });
+    counts->addWidget(openCurrent_);
+    layout->addLayout(counts);
+    availability_ = new QLabel;
+    availability_->setObjectName("availability");
+    availability_->setWordWrap(true);
+    layout->addWidget(availability_);
+    layout->addWidget(section(QStringLiteral("Последние эксперименты")));
+    recentExperiments_ = table({QStringLiteral("Эксперимент"), QStringLiteral("Обновлён")});
+    layout->addWidget(recentExperiments_, 1);
+    connect(recentExperiments_, &QTableWidget::cellDoubleClicked, this, [this](int row, int) {
+        openExperiment(recentExperiments_->item(row, 0)->data(Qt::UserRole).toString());
+    });
+    layout->addWidget(section(QStringLiteral("Последние запуски")));
+    recentRuns_ = table({QStringLiteral("Эксперимент"), QStringLiteral("Статус"), QStringLiteral("Время, мс"),
+                         QStringLiteral("Дата")});
+    layout->addWidget(recentRuns_, 1);
+    connect(recentRuns_, &QTableWidget::cellDoubleClicked, this, [this](int, int) { setPage(3); });
+    return page;
+}
+QWidget *MainWindow::makeExperiments() {
+    auto *page = new QWidget;
+    auto *layout = pageLayout(page);
+    auto *row = new QHBoxLayout;
+    row->addWidget(heading(QStringLiteral("Эксперименты")));
+    row->addStretch();
+    auto *open =
+        new QPushButton(style()->standardIcon(QStyle::SP_DialogOpenButton), QStringLiteral("Открыть"));
+    open->setObjectName("browseExperimentButton");
+    connect(open, &QPushButton::clicked, this, &MainWindow::chooseExperimentFile);
+    row->addWidget(open);
+    auto *create = new QPushButton(QStringLiteral("Новый эксперимент"));
+    create->setObjectName("primaryButton");
+    connect(create, &QPushButton::clicked, this, &MainWindow::createExperiment);
+    row->addWidget(create);
+    layout->addLayout(row);
+    experimentList_ =
+        table({QStringLiteral("Название"), QStringLiteral("Обновлён"), QStringLiteral("Описание")});
+    experimentList_->setObjectName("experimentList");
+    layout->addWidget(experimentList_);
+    connect(experimentList_, &QTableWidget::cellDoubleClicked, this, [this](int row, int) {
+        openExperiment(experimentList_->item(row, 0)->data(Qt::UserRole).toString());
+    });
+    return page;
+}
+QWidget *MainWindow::makeResults() {
+    auto *page = new QWidget;
+    auto *layout = pageLayout(page);
+    layout->addWidget(heading(QStringLiteral("Результаты")));
+    auto *splitter = new QSplitter(Qt::Vertical);
+    results_ = table({QStringLiteral("Дата"), QStringLiteral("Эксперимент"), QStringLiteral("Технология"),
+                      QStringLiteral("Статус"), QStringLiteral("Медиана, мс"), QStringLiteral("Повторы"),
+                      QStringLiteral("Код")});
+    results_->setObjectName("resultsTable");
+    resultDetails_ = new QPlainTextEdit;
+    resultDetails_->setObjectName("resultDetails");
+    resultDetails_->setReadOnly(true);
+    resultDetails_->setPlaceholderText(QStringLiteral("Сохранённых запусков пока нет."));
+    splitter->addWidget(results_);
+    splitter->addWidget(resultDetails_);
+    splitter->setSizes({360, 220});
+    layout->addWidget(splitter);
+    connect(results_, &QTableWidget::itemSelectionChanged, this, [this] {
+        const int row = results_->currentRow();
+        if (row < 0 || row >= shownResults_.size())
+            return;
+        const auto &r = shownResults_[row];
+        QStringList lines{
+            r.experimentName + " | " + stateName(r.status),
+            QStringLiteral("Технология: ") + technologyName(r.technology),
+            QStringLiteral("Медиана времени процесса: %1 мс").arg(timeText(r)),
+            QStringLiteral("Метрика: wall-clock process time; включает запуск и завершение процесса."),
+            QStringLiteral("\nПараметры запуска"),
+            QStringLiteral("Размер матрицы N: %1").arg(r.configuration.size),
+            QStringLiteral("Повторы: %1").arg(r.configuration.repetitions),
+            QStringLiteral("Тайм-аут: %1 мс").arg(r.configuration.timeoutMs),
+            QStringLiteral("Аргументы: ") + r.configuration.arguments.join(" | "),
+            QStringLiteral("Код завершения: %1").arg(r.exitCode),
+            QStringLiteral("\nКомпилятор: ") + r.compilerName,
+            r.compilerVersion,
+            QStringLiteral("Флаги: ") + r.compilerFlags.join(' '),
+            QStringLiteral("SHA-256 исходников: ") + r.sourceHash,
+            QStringLiteral("\nВычислительная система"),
+            QStringLiteral("Процессор: ") + r.snapshot.cpuModel,
+            QStringLiteral("Логических ядер: %1").arg(r.snapshot.logicalCores),
+            QStringLiteral("ОС: ") + r.snapshot.osName + " | " + r.snapshot.architecture,
+            QStringLiteral("\nОтдельные повторы")};
+        for (const auto &sample : r.samples) {
+            lines.append(QStringLiteral("%1. %2 | %3")
+                             .arg(sample.repetitionIndex)
+                             .arg(stateName(sample.status),
+                                  sample.executionTimeMs ? QString::number(*sample.executionTimeMs, 'f', 3) +
+                                                               QStringLiteral(" мс")
+                                                         : QStringLiteral("Нет измерения")));
+        }
+        lines << QStringLiteral("\nСтандартный вывод (stdout)") << r.standardOutput
+              << QStringLiteral("\nОшибки (stderr)") << r.standardError << QStringLiteral("\nВывод сборки")
+              << r.buildOutput;
+        resultDetails_->setPlainText(lines.join('\n'));
+    });
+    return page;
+}
+QWidget *MainWindow::makeEnvironment() {
+    auto *page = new QWidget;
+    auto *layout = pageLayout(page);
+    layout->addWidget(heading(QStringLiteral("Окружение")));
+    auto *check = new QPushButton(QStringLiteral("Проверить GCC / C++20"));
+    check->setObjectName("primaryButton");
+    layout->addWidget(check, 0, Qt::AlignLeft);
+    connect(check, &QPushButton::clicked, this,
+            [this] { environment_.check(settings_.value("compilerPath").toString()); });
+    environmentInfo_ = new QLabel;
+    environmentInfo_->setTextInteractionFlags(Qt::TextSelectableByMouse);
+    environmentInfo_->setWordWrap(true);
+    layout->addWidget(environmentInfo_);
+    layout->addStretch();
+    return page;
+}
+QWidget *MainWindow::makeSystem() {
+    auto *page = new QWidget;
+    auto *layout = pageLayout(page);
+    layout->addWidget(heading(QStringLiteral("Характеристики системы")));
+    systemInfo_ = new QLabel;
+    systemInfo_->setWordWrap(true);
+    systemInfo_->setTextInteractionFlags(Qt::TextSelectableByMouse);
+    layout->addWidget(systemInfo_);
+    layout->addStretch();
+    return page;
+}
+QWidget *MainWindow::makeSettings() {
+    auto *page = new QWidget;
+    auto *layout = pageLayout(page);
+    layout->addWidget(heading(QStringLiteral("Настройки")));
+    layout->addWidget(section(QStringLiteral("Компилятор GCC")));
+    auto *row = new QHBoxLayout;
+    compilerPath_ = new QLineEdit(settings_.value("compilerPath").toString());
+    compilerPath_->setPlaceholderText(QStringLiteral("Автоматически из PATH"));
+    row->addWidget(compilerPath_);
+    auto *browse = new QPushButton(QStringLiteral("Обзор…"));
+    connect(browse, &QPushButton::clicked, this, [this] {
+        const QString path = QFileDialog::getOpenFileName(this, QStringLiteral("Выбрать g++"));
+        if (!path.isEmpty())
+            compilerPath_->setText(path);
+    });
+    row->addWidget(browse);
+    layout->addLayout(row);
+    auto *save = new QPushButton(QStringLiteral("Сохранить и проверить"));
+    save->setObjectName("primaryButton");
+    layout->addWidget(save, 0, Qt::AlignLeft);
+    connect(save, &QPushButton::clicked, this, [this] {
+        settings_.setValue("compilerPath", compilerPath_->text().trimmed());
+        environment_.check(compilerPath_->text().trimmed());
+    });
+    layout->addStretch();
+    return page;
+}
+void MainWindow::fillExperiments(QTableWidget *t, const QVector<Experiment> &list) {
+    t->setRowCount(list.size());
+    for (int row = 0; row < list.size(); ++row) {
+        const auto &e = list[row];
+        cell(t, row, 0, e.name);
+        t->item(row, 0)->setData(Qt::UserRole, QDir(e.directory).filePath("experiment.json"));
+        cell(t, row, 1, e.updatedAt.toLocalTime().toString("dd.MM.yyyy HH:mm"));
+        if (t->columnCount() > 2)
+            cell(t, row, 2, e.description);
+    }
+}
+void MainWindow::refreshContext() {
+    const auto &current = experiments_.current();
+    const auto state = workspace_->executionState();
+    if (current) {
+        context_->setText(QStringLiteral("Текущий эксперимент\n%1\n\n%2\n%3")
+                              .arg(current->name, stateName(state),
+                                   workspace_->hasChanges() ? QStringLiteral("Есть несохранённые изменения")
+                                                            : QStringLiteral("Все изменения сохранены")));
+    } else {
+        context_->setText(QStringLiteral("Текущий эксперимент\nНе выбран"));
+    }
+    openCurrent_->setEnabled(current.has_value());
+    workspace_->setExecutionState(state, environment_.toolchain().available);
+}
+void MainWindow::refreshExperimentSelector(const QVector<Experiment> &list) {
+    selector_->clear();
+    selector_->setPlaceholderText(QStringLiteral("Выберите эксперимент"));
+    for (const auto &e : list) {
+        selector_->addItem(e.name, e.id);
+        selector_->setItemData(selector_->count() - 1, QDir(e.directory).filePath("experiment.json"),
+                               experimentPathRole);
+    }
+    selectCurrentExperiment();
+}
+void MainWindow::selectCurrentExperiment() {
+    const auto &current = experiments_.current();
+    selector_->setCurrentIndex(current ? selector_->findData(current->id) : -1);
+}
+void MainWindow::refresh() {
+    QString error;
+    const auto list = experiments_.list(&error);
+    if (!error.isEmpty())
+        statusBar()->showMessage(error);
+    fillExperiments(experimentList_, list);
+    fillExperiments(recentExperiments_, list.mid(0, 5));
+    experimentCount_->setText(QStringLiteral("Эксперименты: %1").arg(list.size()));
+    runCount_->setText(QStringLiteral("Запуски: %1").arg(history_.count()));
+    refreshExperimentSelector(list);
+    refreshContext();
+    refreshResults();
+    const auto s = system_.capture();
+    systemInfo_->setText(
+        QStringLiteral("Процессор: %1\n\nЛогических ядер: %2\n\nОперативная память: %3\n\nОС: %4\n\nЯдро ОС: "
+                       "%5\n\nАрхитектура: %6\n\nGPU: не определён")
+            .arg(s.cpuModel.isEmpty() ? QStringLiteral("Не определён") : s.cpuModel)
+            .arg(s.logicalCores)
+            .arg(s.ramBytes ? QString::number(*s.ramBytes / 1073741824.0, 'f', 1) + QStringLiteral(" ГиБ")
+                            : QStringLiteral("Не определена"),
+                 s.osName, s.osVersion, s.architecture));
+}
+void MainWindow::refreshEnvironment() {
+    const auto &c = environment_.toolchain();
+    availability_->setText((environment_.checking() ? QStringLiteral("GCC: проверка…")
+                            : c.available           ? QStringLiteral("Sequential C++: доступен")
+                                          : QStringLiteral("Sequential C++: компилятор не настроен")) +
+                           QStringLiteral("    |    OpenMP, MPI, CUDA: следующая итерация"));
+    environmentInfo_->setText(
+        QStringLiteral("%1\n\n%2\n%3\n\nOpenMP: не реализован\nMPI: не реализован\nCUDA-транслятор: "
+                       "реализация не выбрана\nCUDA Native: следующий выпуск")
+            .arg(environment_.checking() ? QStringLiteral("Проверка компиляции и запуска C++20…")
+                                         : c.diagnostic,
+                 c.compilerPath, c.compilerVersion));
+    refreshContext();
+}
+void MainWindow::refreshResults() {
+    QString error;
+    shownResults_ = history_.list({}, &error);
+    if (!error.isEmpty())
+        statusBar()->showMessage(error);
+    results_->setRowCount(shownResults_.size());
+    for (int row = 0; row < shownResults_.size(); ++row) {
+        const auto &r = shownResults_[row];
+        cell(results_, row, 0, r.createdAt.toLocalTime().toString("dd.MM HH:mm:ss"));
+        cell(results_, row, 1, r.experimentName);
+        cell(results_, row, 2, technologyName(r.technology));
+        cell(results_, row, 3, stateName(r.status));
+        cell(results_, row, 4, timeText(r));
+        cell(results_, row, 5, QString::number(r.samples.size()));
+        cell(results_, row, 6, QString::number(r.exitCode));
+    }
+    recentRuns_->setRowCount(qMin(5, shownResults_.size()));
+    for (int row = 0; row < recentRuns_->rowCount(); ++row) {
+        const auto &r = shownResults_[row];
+        cell(recentRuns_, row, 0, r.experimentName);
+        cell(recentRuns_, row, 1, stateName(r.status));
+        cell(recentRuns_, row, 2, timeText(r));
+        cell(recentRuns_, row, 3, r.createdAt.toLocalTime().toString("dd.MM HH:mm"));
+    }
+    if (!shownResults_.isEmpty()) {
+        results_->clearSelection();
+        results_->setCurrentCell(0, 0);
+        results_->selectRow(0);
+    } else {
+        resultDetails_->clear();
+    }
+}
+bool MainWindow::canSwitchExperiment() {
+    if (!execution_.busy())
+        return true;
+    statusBar()->showMessage(QStringLiteral("Остановите выполнение перед сменой эксперимента."));
+    return false;
+}
+void MainWindow::createExperiment() {
+    if (!canSwitchExperiment())
+        return;
+    if (!workspace_->confirmLeave())
+        return;
+    const QString directory = settings_
+                                  .value("experimentsDirectory",
+                                         QStandardPaths::writableLocation(QStandardPaths::DocumentsLocation))
+                                  .toString();
+    ExperimentDialog dialog(directory, this);
+    if (dialog.exec() != QDialog::Accepted)
+        return;
+    QString error;
+    if (!experiments_.create(dialog.experimentName(), dialog.description(), dialog.directory(), &error)) {
+        QMessageBox::warning(this, QStringLiteral("Создание эксперимента"), error);
+        return;
+    }
+    settings_.setValue("experimentsDirectory", dialog.directory());
+    setPage(2);
+}
+void MainWindow::chooseExperimentFile() {
+    if (!canSwitchExperiment())
+        return;
+    const QString directory = experiments_.current() ? experiments_.current()->directory
+                                                     : settings_.value("experimentsDirectory").toString();
+    const QString path = filePicker_(this, directory);
+    if (!path.isEmpty())
+        openExperiment(path);
+}
+void MainWindow::closeExperiment() {
+    if (!experiments_.current() || !canSwitchExperiment() || !workspace_->confirmLeave())
+        return;
+    experiments_.closeCurrent();
+}
+void MainWindow::openExperiment(const QString &path) {
+    if (path.isEmpty() || !canSwitchExperiment())
+        return;
+    QString error;
+    std::function<bool()> confirmSwitch;
+    if (workspace_->hasChanges())
+        confirmSwitch = [this] { return workspace_->confirmLeave(); };
+    if (!experiments_.open(path, &error, confirmSwitch)) {
+        if (!error.isEmpty()) {
+            QMessageBox warning(QMessageBox::Warning, QStringLiteral("Открытие эксперимента"), error,
+                                QMessageBox::Ok, this);
+            warning.setTextFormat(Qt::PlainText);
+            warning.exec();
+        }
+        return;
+    }
+    setPage(2);
+}
+void MainWindow::run() {
+    if (!experiments_.current() || !workspace_->saveAll())
+        return;
+    if (!settings_.value("trustedCodeAccepted", false).toBool()) {
+        if (QMessageBox::warning(
+                this, QStringLiteral("Выполнение локального кода"),
+                QStringLiteral(
+                    "Программа получит права вашей учётной записи и сможет изменять файлы. Запускайте только "
+                    "доверенный код. QProcess не является песочницей. Продолжить?"),
+                QMessageBox::Yes | QMessageBox::No, QMessageBox::No) != QMessageBox::Yes)
+            return;
+        settings_.setValue("trustedCodeAccepted", true);
+    }
+    QString error;
+    if (!execution_.start(*experiments_.current(), workspace_->configuration(), environment_.toolchain(),
+                          &error))
+        QMessageBox::warning(this, QStringLiteral("Запуск"), error);
+}
+void MainWindow::setPage(int index) {
+    navigation_->setCurrentRow(index);
+}
+void MainWindow::closeEvent(QCloseEvent *event) {
+    if (execution_.busy()) {
+        QMessageBox::information(
+            this, QStringLiteral("Выполнение"),
+            QStringLiteral("Сначала остановите программу и дождитесь сохранения результата."));
+        event->ignore();
+        return;
+    }
+    if (!workspace_->confirmLeave()) {
+        event->ignore();
+        return;
+    }
+    settings_.setValue("geometry", saveGeometry());
+    event->accept();
+}
+} // namespace pl

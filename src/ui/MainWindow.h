@@ -1,0 +1,69 @@
+#pragma once
+#include "services/EnvironmentService.h"
+#include "services/ExecutionService.h"
+#include "services/ExperimentService.h"
+#include "services/RunHistoryService.h"
+#include <QMainWindow>
+#include <functional>
+class QStackedWidget;
+class QTableWidget;
+class QLabel;
+class QComboBox;
+class QListWidget;
+class QSettings;
+class QPlainTextEdit;
+class QLineEdit;
+class QPushButton;
+namespace pl {
+class WorkspaceWidget;
+class MainWindow : public QMainWindow {
+    Q_OBJECT
+  public:
+    using ExperimentFilePicker = std::function<QString(QWidget *parent, const QString &directory)>;
+    MainWindow(ExperimentService &experiments, EnvironmentService &environment, ExecutionService &execution,
+               RunHistoryService &history, SystemInfoService &system, QSettings &settings,
+               QWidget *parent = nullptr, ExperimentFilePicker filePicker = {});
+    void setPage(int index);
+
+  protected:
+    void closeEvent(QCloseEvent *event) override;
+
+  private:
+    QWidget *makeDashboard();
+    QWidget *makeExperiments();
+    QWidget *makeResults();
+    QWidget *makeEnvironment();
+    QWidget *makeSystem();
+    QWidget *makeSettings();
+    bool canSwitchExperiment();
+    void createExperiment();
+    void closeExperiment();
+    void chooseExperimentFile();
+    void openExperiment(const QString &path);
+    void run();
+    void refresh();
+    void refreshEnvironment();
+    void refreshContext();
+    void refreshExperimentSelector(const QVector<Experiment> &experiments);
+    void selectCurrentExperiment();
+    void refreshResults();
+    void fillExperiments(QTableWidget *table, const QVector<Experiment> &experiments);
+    ExperimentService &experiments_;
+    EnvironmentService &environment_;
+    ExecutionService &execution_;
+    RunHistoryService &history_;
+    SystemInfoService &system_;
+    QSettings &settings_;
+    ExperimentFilePicker filePicker_;
+    WorkspaceWidget *workspace_;
+    QListWidget *navigation_;
+    QStackedWidget *pages_;
+    QComboBox *selector_;
+    QPushButton *openCurrent_;
+    QLabel *context_, *experimentCount_, *runCount_, *availability_, *environmentInfo_, *systemInfo_;
+    QTableWidget *recentExperiments_, *experimentList_, *recentRuns_, *results_;
+    QPlainTextEdit *resultDetails_;
+    QLineEdit *compilerPath_;
+    QVector<RunResult> shownResults_;
+};
+} // namespace pl

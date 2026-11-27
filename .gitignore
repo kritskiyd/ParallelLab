@@ -27,3 +27,14 @@ Thumbs.db
 # Private experiment data is not source code
 local-experiments/
 local-results/
+
+# qmake shadow builds and local databases
+build-*/
+Makefile*
+.qmake.stash
+.moc/
+.obj/
+.rcc/
+.ui/
+*.sqlite
+*.sqlite-*
