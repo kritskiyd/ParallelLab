@@ -145,9 +145,9 @@ WorkspaceWidget::WorkspaceWidget(ExperimentService &experiments, QWidget *parent
     right->addWidget(heading);
     auto *form = new QFormLayout;
     form->setRowWrapPolicy(QFormLayout::WrapAllRows);
-    auto *tech = new QComboBox;
-    tech->addItem("Sequential C++");
-    form->addRow(QStringLiteral("Технология"), tech);
+    technologyLabel_ = new QLabel;
+    technologyLabel_->setObjectName("runTechnology");
+    form->addRow(QStringLiteral("Технология"), technologyLabel_);
     size_ = new QSpinBox;
     size_->setObjectName("problemSize");
     size_->setRange(1, 4096);
@@ -305,7 +305,11 @@ void WorkspaceWidget::showImplementation(const std::optional<QString> &firstSour
         return;
     const auto *implementation = selectedImplementation();
     if (!implementation) {
-        auto *missing = new QTreeWidgetItem(files_, {QStringLiteral("Реализация отсутствует")});
+        const auto message = technology_ == Technology::Sequential
+                                 ? QStringLiteral("База сравнения отсутствует")
+                                 : QStringLiteral("Реализация отсутствует");
+        auto *missing = new QTreeWidgetItem(files_, {message});
+        missing->setToolTip(0, message);
         missing->setFlags(Qt::ItemIsEnabled);
         return;
     }
@@ -411,6 +415,7 @@ void WorkspaceWidget::setExecutionState(ExecutionState state, bool available) {
     timeout_->setEnabled(!busy);
     arguments_->setEnabled(!busy);
     const QString implementation = technologyName(technology_);
+    technologyLabel_->setText(implementation);
     status_->setText(stateName(state) + QStringLiteral("  |  UTF-8  |  ") + implementation);
     run_->setToolTip(!selectedImplementation() ? QStringLiteral("Реализация отсутствует")
                      : !canRunSelectedImplementation()

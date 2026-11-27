@@ -11,6 +11,7 @@ class IExecutionBackend {
   public:
     virtual ~IExecutionBackend() = default;
     virtual Technology technology() const = 0;
+    virtual QStringList compilerFlags() const = 0;
     virtual ProcessCommand compileCommand(const QString &compiler, const QStringList &sources,
                                           const QString &directory) const = 0;
     virtual ProcessCommand runCommand(const QString &directory,

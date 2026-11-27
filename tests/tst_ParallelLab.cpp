@@ -15,6 +15,7 @@
 #include <QFontInfo>
 #include <QJsonArray>
 #include <QJsonDocument>
+#include <QLabel>
 #include <QLineEdit>
 #include <QListWidget>
 #include <QMessageBox>
@@ -920,6 +921,74 @@ class ParallelLabTests : public QObject {
         QTest::keyClick(selector, Qt::Key_Home);
         QCOMPARE(tabs->count(), 1);
         QCOMPARE(fixture_->service->current()->formatVersion, 1);
+    }
+    void sequentialBaseline_data() {
+        QTest::addColumn<bool>("hasBaseline");
+        QTest::newRow("sequential-is-not-first") << true;
+        QTest::newRow("sequential-is-missing") << false;
+    }
+    void sequentialBaseline() {
+        QFETCH(bool, hasBaseline);
+        if (!compiler_.available)
+            QSKIP("GCC unavailable");
+        const QDir root(fixture_->temp.path());
+        QVERIFY(writeBytes(root.filePath("omp.cpp"), "#error OpenMP source must not be compiled\n"));
+        auto manifest = candidateManifest();
+        manifest["formatVersion"] = 2;
+        const auto baselineId = newId();
+        QJsonArray implementations{
+            QJsonObject{{"id", newId()}, {"technology", 1}, {"sourceFiles", QJsonArray{"omp.cpp"}}}};
+        if (hasBaseline) {
+            QFile example(":/examples/matrix_multiplication/sequential.cpp");
+            QVERIFY(example.open(QIODevice::ReadOnly));
+            QVERIFY(writeBytes(root.filePath("main.cpp"), example.readAll()));
+            implementations.append(
+                QJsonObject{{"id", baselineId}, {"technology", 0}, {"sourceFiles", QJsonArray{"main.cpp"}}});
+        }
+        manifest["implementations"] = implementations;
+        const auto path = root.filePath("experiment.json");
+        QVERIFY(writeBytes(path, QJsonDocument(manifest).toJson()));
+        QVERIFY2(fixture_->service->open(path, &fixture_->error), qPrintable(fixture_->error));
+
+        ExperimentWindow ui(*fixture_);
+        ui.settings.setValue("trustedCodeAccepted", true);
+        ui.environment.check(compiler_.compilerPath);
+        QTRY_VERIFY_WITH_TIMEOUT(!ui.environment.checking(), 30000);
+        QVERIFY(ui.environment.toolchain().available);
+        ui.window.show();
+        ui.window.setPage(2);
+        auto *selector = ui.window.findChild<QComboBox *>("implementationSelector");
+        auto *run = ui.window.findChild<QPushButton *>("runButton");
+        auto *profile = ui.window.findChild<QLabel *>("runTechnology");
+        QCOMPARE(selector->currentIndex(), int(Technology::OpenMP));
+        QCOMPARE(profile->text(), technologyName(Technology::OpenMP));
+        QVERIFY(!run->isEnabled());
+        QTest::keyClick(selector, Qt::Key_Home);
+        QCOMPARE(selector->currentIndex(), int(Technology::Sequential));
+        QCOMPARE(profile->text(), technologyName(Technology::Sequential));
+        QCOMPARE(run->isEnabled(), hasBaseline);
+        if (!hasBaseline) {
+            auto *tree = ui.window.findChild<QTreeWidget *>("fileTree");
+            QCOMPARE(tree->topLevelItem(0)->text(0), QStringLiteral("База сравнения отсутствует"));
+            QCOMPARE(ui.window.findChild<QTabWidget *>("editorTabs")->count(), 0);
+            QCOMPARE(ui.history.count(), 0);
+            return;
+        }
+        QSignalSpy done(&ui.execution, &ExecutionService::finished);
+        QTest::mouseClick(run, Qt::LeftButton);
+        QTRY_COMPARE_WITH_TIMEOUT(done.size(), 1, 60000);
+        const auto result = qvariant_cast<RunResult>(done.first().first());
+        QCOMPARE(result.status, ExecutionState::Completed);
+        QCOMPARE(result.technology, Technology::Sequential);
+        QCOMPARE(result.implementationId, baselineId);
+        QVERIFY(result.standardOutput.contains("verification=OK"));
+        QVERIFY(QFileInfo::exists(QDir(result.sourceDirectory).filePath("main.cpp")));
+        QVERIFY(!QFileInfo::exists(QDir(result.sourceDirectory).filePath("omp.cpp")));
+        const auto saved = ui.history.list(result.experimentId);
+        QCOMPARE(saved.size(), 1);
+        QCOMPARE(saved.first().technology, Technology::Sequential);
+        QCOMPARE(saved.first().implementationId, baselineId);
+        QCOMPARE(saved.first().compilerFlags, QStringList({"-std=c++20", "-O2", "-Wall", "-Wextra"}));
     }
     void rejectInvalidV2Implementation_data() {
         QTest::addColumn<QString>("problem");

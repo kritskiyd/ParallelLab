@@ -58,12 +58,13 @@ bool ExecutionService::start(const Experiment &e, const RunConfiguration &c,
     result_.experimentId = e.id;
     result_.experimentName = e.name;
     result_.implementationId = selected->id;
+    result_.technology = selected->technology;
     result_.configuration = c;
     result_.snapshot = captureSystem();
     result_.createdAt = QDateTime::currentDateTimeUtc();
     result_.compilerName = toolchain.compilerPath;
     result_.compilerVersion = toolchain.compilerVersion;
-    result_.compilerFlags = {"-std=c++20", "-O2", "-Wall", "-Wextra"};
+    result_.compilerFlags = backend_->compilerFlags();
     workingDirectory_ = QDir(runDirectory_).filePath(result_.id + "/source");
     result_.sourceDirectory = workingDirectory_;
     if (!QDir().mkpath(workingDirectory_))

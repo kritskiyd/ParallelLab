@@ -60,7 +60,7 @@ class WorkspaceWidget : public QWidget {
     QVector<QPlainTextEdit *> consoles_;
     QSpinBox *size_, *repeats_, *timeout_;
     QLineEdit *arguments_;
-    QLabel *title_, *status_;
+    QLabel *title_, *status_, *technologyLabel_;
     QPushButton *run_, *stop_;
     bool outputTruncated_ = false;
     int outputCharacters_ = 0;
