@@ -4,13 +4,18 @@
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
+#include <QJsonArray>
 #include <QJsonDocument>
 #include <QLoggingCategory>
 #include <QSaveFile>
+#include <QScopeGuard>
 #include <QTimer>
 #include <algorithm>
 namespace pl {
 Q_LOGGING_CATEGORY(executionLog, "parallellab.execution")
+namespace {
+constexpr qint64 sourceLimit = 4 * 1024 * 1024;
+}
 ExecutionService::ExecutionService(RunRepository &repository, QString directory,
                                    std::unique_ptr<IExecutionBackend> backend, QObject *parent)
     : QObject(parent), repository_(repository), runDirectory_(std::move(directory)),
@@ -65,7 +70,11 @@ bool ExecutionService::start(const Experiment &e, const RunConfiguration &c,
     result_.compilerName = toolchain.compilerPath;
     result_.compilerVersion = toolchain.compilerVersion;
     result_.compilerFlags = backend_->compilerFlags();
-    workingDirectory_ = QDir(runDirectory_).filePath(result_.id + "/source");
+    const auto runRoot = QDir(runDirectory_).filePath(result_.id);
+    if (!QDir().mkpath(runDirectory_) || !QDir(runDirectory_).mkdir(result_.id))
+        return fail(QStringLiteral("Не удалось создать каталог запуска."));
+    auto removeIncompleteSnapshot = qScopeGuard([&] { QDir(runRoot).removeRecursively(); });
+    workingDirectory_ = QDir(runRoot).filePath("source");
     result_.sourceDirectory = workingDirectory_;
     if (!QDir().mkpath(workingDirectory_))
         return fail(QStringLiteral("Не удалось создать каталог запуска."));
@@ -74,9 +83,13 @@ bool ExecutionService::start(const Experiment &e, const RunConfiguration &c,
     for (const auto &relative : selected->sourceFiles) {
         const QString path = ExperimentService::checkedSourcePath(e, relative);
         QFile f(path);
-        if (path.isEmpty() || !f.open(QIODevice::ReadOnly) || f.size() > 4 * 1024 * 1024)
-            return fail(QStringLiteral("Не удалось получить исходный файл."));
-        const QByteArray data = f.readAll();
+        if (path.isEmpty() || !f.open(QIODevice::ReadOnly) || f.size() > sourceLimit)
+            return fail(
+                QStringLiteral("Не удалось открыть исходный файл «%1» в пределах 4 МиБ.").arg(relative));
+        const QByteArray data = f.read(sourceLimit + 1);
+        if (f.error() != QFileDevice::NoError || data.size() > sourceLimit || !f.atEnd())
+            return fail(
+                QStringLiteral("Не удалось прочитать исходный файл «%1» в пределах 4 МиБ.").arg(relative));
         const QString destination = QDir(workingDirectory_).filePath(relative);
         if (!QDir().mkpath(QFileInfo(destination).absolutePath()))
             return fail(QStringLiteral("Не удалось создать каталог снимка."));
@@ -95,11 +108,20 @@ bool ExecutionService::start(const Experiment &e, const RunConfiguration &c,
     if (sources.isEmpty())
         return fail(QStringLiteral("Нет файлов C++ для компиляции."));
     result_.sourceHash = QString::fromLatin1(hash.result().toHex());
+    const auto command = backend_->compileCommand(toolchain.compilerPath, sources, workingDirectory_);
+    QStringList invocation{command.program};
+    invocation.append(command.arguments);
+    result_.buildOutput =
+        QStringLiteral("Команда сборки (программа и аргументы)\n") +
+        QString::fromUtf8(
+            QJsonDocument(QJsonArray::fromStringList(invocation)).toJson(QJsonDocument::Compact)) +
+        '\n';
+    removeIncompleteSnapshot.dismiss();
     qCInfo(executionLog) << "Starting run" << result_.id << "with" << c.repetitions << "repetitions";
     repetition_ = 0;
     setState(ExecutionState::Compiling);
     emit output(QStringLiteral("Начало компиляции\n"), 2);
-    launch(backend_->compileCommand(toolchain.compilerPath, sources, workingDirectory_), 30000);
+    launch(command, 30000);
     return true;
 }
 void ExecutionService::launch(const ProcessCommand &c, int timeoutMs) {
@@ -128,9 +150,11 @@ void ExecutionService::processFinished(const ProcessOutcome &o) {
         err += QStringLiteral("\nВывод усечён: лимит 256 КиБ на процесс.\n");
     if (!o.error.isEmpty())
         err += '\n' + o.error;
-    if (compiling)
-        result_.buildOutput = out + err;
-    else {
+    if (compiling) {
+        const auto exit = QStringLiteral("Код завершения компиляции: %1\n").arg(o.exitCode);
+        result_.buildOutput += exit + out + err;
+        emit output(exit, 2);
+    } else {
         if (result_.standardOutput.size() < 256 * 1024)
             result_.standardOutput += (QStringLiteral("\n[Повтор %1]\n").arg(repetition_) + out)
                                           .left(256 * 1024 - result_.standardOutput.size());

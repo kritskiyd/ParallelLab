@@ -593,8 +593,56 @@ class ParallelLabTests : public QObject {
         QVERIFY(r);
         QCOMPARE(r->status, ExecutionState::Failed);
         QVERIFY(!r->buildOutput.isEmpty());
+        QVERIFY(r->buildOutput.contains(QStringLiteral("Код завершения компиляции: %1\n").arg(r->exitCode)));
+        QVERIFY(r->exitCode != 0);
         QVERIFY(!r->representativeTimeMs);
         QVERIFY(r->samples.isEmpty());
+    }
+    void compilationTracePreservesArguments() {
+        if (!compiler_.available)
+            QSKIP("GCC unavailable");
+        const QDir root(fixture_->temp.path());
+        const QString relative = "source with spaces.cpp";
+        QVERIFY(writeBytes(root.filePath(relative), "int main() { return 0; }\n"));
+        auto manifest = candidateManifest();
+        auto implementation = manifest["implementations"].toArray().first().toObject();
+        implementation["sourceFiles"] = QJsonArray{relative};
+        manifest["implementations"] = QJsonArray{implementation};
+        const auto path = root.filePath("experiment.json");
+        QVERIFY(writeBytes(path, QJsonDocument(manifest).toJson()));
+        QVERIFY2(fixture_->service->open(path, &fixture_->error), qPrintable(fixture_->error));
+
+        ExecutionService execution(fixture_->runs, root.filePath("runs with spaces"),
+                                   std::make_unique<SequentialBackend>());
+        QSignalSpy done(&execution, &ExecutionService::finished);
+        QVERIFY2(execution.start(*fixture_->service->current(), {}, compiler_, &fixture_->error),
+                 qPrintable(fixture_->error));
+        QTRY_COMPARE_WITH_TIMEOUT(done.size(), 1, 60000);
+        const auto result = qvariant_cast<RunResult>(done.first().first());
+        QCOMPARE(result.status, ExecutionState::Completed);
+        const auto saved = fixture_->runs.list(result.experimentId);
+        QCOMPARE(saved.size(), 1);
+        QCOMPARE(saved.first().buildOutput, result.buildOutput);
+        const auto args = QJsonDocument::fromJson(result.buildOutput.section('\n', 1, 1).toUtf8()).array();
+        QCOMPARE(args.first().toString(), compiler_.compilerPath);
+        QVERIFY(args.contains(relative));
+        QVERIFY(args.contains(QString("-std=c++20")));
+        QVERIFY(result.buildOutput.contains(QStringLiteral("Код завершения компиляции: 0\n")));
+        QVERIFY(QFileInfo::exists(QDir(result.sourceDirectory).filePath(relative)));
+    }
+    void failedSnapshotDoesNotLeaveRunDirectory() {
+        if (!compiler_.available)
+            QSKIP("GCC unavailable");
+        QVERIFY(fixture_->create());
+        const auto &experiment = *fixture_->service->current();
+        QVERIFY(QFile::remove(QDir(experiment.directory).filePath("src/sequential/main.cpp")));
+        const auto runsPath = fixture_->temp.filePath("runs");
+        ExecutionService execution(fixture_->runs, runsPath, std::make_unique<SequentialBackend>());
+        QVERIFY(!execution.start(experiment, {}, compiler_, &fixture_->error));
+        QVERIFY(fixture_->error.contains("src/sequential/main.cpp"));
+        QCOMPARE(execution.state(), ExecutionState::Idle);
+        QVERIFY(QDir(runsPath).entryList(QDir::Dirs | QDir::NoDotAndDotDot).isEmpty());
+        QCOMPARE(fixture_->runs.count(), 0);
     }
     void sourceSnapshotSurvivesEditing() {
         if (!compiler_.available)
