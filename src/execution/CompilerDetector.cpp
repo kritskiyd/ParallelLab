@@ -4,6 +4,26 @@
 #include <QFileInfo>
 #include <QStandardPaths>
 namespace pl {
+namespace {
+constexpr int probeTimeoutMs = 5000;
+constexpr int compilationTimeoutMs = 20000;
+
+bool writeProbe(const QString &path, const QByteArray &source) {
+    QFile file(path);
+    return file.open(QIODevice::WriteOnly) && file.write(source) == source.size() && file.flush();
+}
+
+QString probeFailure(const ProcessOutcome &outcome) {
+    if (outcome.timedOut)
+        return QStringLiteral("Превышено время проверки.");
+    if (outcome.started && outcome.exitCode == 0 && !outcome.crashed && !outcome.cancelled &&
+        outcome.error.isEmpty())
+        return {};
+    const auto detail = (outcome.error + ' ' + QString::fromLocal8Bit(outcome.standardError)).trimmed();
+    return detail.isEmpty() ? QStringLiteral("Проба завершилась с кодом %1.").arg(outcome.exitCode)
+                            : detail.left(2048);
+}
+} // namespace
 CompilerDetector::CompilerDetector(QObject *parent) : QObject(parent) {
     connect(&runner_, &ProcessRunner::finished, this, &CompilerDetector::step);
 }
@@ -14,50 +34,159 @@ void CompilerDetector::check(const QString &configuredPath) {
     configuration_.compilerPath = configuredPath.isEmpty() ? QStandardPaths::findExecutable("g++")
                                                            : QFileInfo(configuredPath).absoluteFilePath();
     if (configuration_.compilerPath.isEmpty() || !QFileInfo(configuration_.compilerPath).isExecutable()) {
-        finish(false, QStringLiteral("GCC не найден. Укажите путь к g++ в настройках."));
+        compilerFailed(QStringLiteral("GCC не найден. Укажите путь к g++ в настройках."));
         return;
     }
-    phase_ = 1;
+    phase_ = Phase::IdentifyCompiler;
     environment_ = toolchainEnvironment(configuration_.compilerPath);
     runner_.start(configuration_.compilerPath, {"--version"},
-                  QFileInfo(configuration_.compilerPath).absolutePath(), 5000, environment_);
+                  QFileInfo(configuration_.compilerPath).absolutePath(), probeTimeoutMs, environment_);
 }
-void CompilerDetector::finish(bool available, const QString &diagnostic) {
-    phase_ = 0;
-    configuration_.available = available;
+void CompilerDetector::compilerFailed(const QString &diagnostic) {
     configuration_.diagnostic = diagnostic;
+    configuration_.openMp.diagnostic = QStringLiteral("Требуется рабочий GCC с поддержкой C++20.");
+    checkMpi();
+}
+void CompilerDetector::checkOpenMp() {
+    configuration_.openMp.path = configuration_.compilerPath;
+    if (!writeProbe(temporary_->filePath("openmp.cpp"), R"CPP(#include <omp.h>
+#include <cstdio>
+int main() {
+    int threads = 0;
+    #pragma omp parallel num_threads(2)
+    {
+        #pragma omp single
+        threads = omp_get_num_threads();
+    }
+    if (threads != 2) return 1;
+    std::printf("%d\n", _OPENMP);
+    return 0;
+}
+)CPP")) {
+        configuration_.openMp.diagnostic = QStringLiteral("Не удалось записать исходник пробы OpenMP.");
+        checkMpi();
+        return;
+    }
+    phase_ = Phase::CompileOpenMp;
+    runner_.start(configuration_.compilerPath, {"-std=c++20", "-fopenmp", "openmp.cpp", "-o", "openmp.exe"},
+                  temporary_->path(), compilationTimeoutMs, environment_);
+}
+void CompilerDetector::checkMpi() {
+    auto &mpi = configuration_.mpi;
+#ifdef Q_OS_WIN
+    mpi.path = QStandardPaths::findExecutable("mpiexec");
+    const auto msmBin = qEnvironmentVariable("MSMPI_BIN");
+    if (mpi.path.isEmpty() && !msmBin.isEmpty())
+        mpi.path = QStandardPaths::findExecutable("mpiexec", {msmBin});
+    const QStringList args{"/?"};
+#else
+    mpi.path = QStandardPaths::findExecutable("mpiexec.openmpi");
+    if (mpi.path.isEmpty())
+        mpi.path = QStandardPaths::findExecutable("mpiexec");
+    if (mpi.path.isEmpty())
+        mpi.path = QStandardPaths::findExecutable("mpirun");
+    const QStringList args{"--version"};
+#endif
+    if (mpi.path.isEmpty()) {
+        mpi.diagnostic = QStringLiteral("Не найдено средство запуска MPI (mpiexec или mpirun).");
+        finish();
+        return;
+    }
+    QString versionTool = mpi.path;
+#ifndef Q_OS_WIN
+    const QFileInfo launcher(mpi.path);
+    // Пакетный mpiexec может зависеть от отсутствующих файлов справки PRRTE для --version.
+    const auto target = QFileInfo(launcher.canonicalFilePath());
+    if (target.fileName() == "mpirun.openmpi") {
+        const auto info = QStandardPaths::findExecutable("ompi_info", {target.absolutePath()});
+        if (!info.isEmpty())
+            versionTool = info;
+    }
+#endif
+    phase_ = Phase::IdentifyMpi;
+    runner_.start(versionTool, args, QFileInfo(versionTool).absolutePath(), probeTimeoutMs);
+}
+void CompilerDetector::finish() {
+    phase_ = Phase::Idle;
+    temporary_.reset();
     emit finished(configuration_);
 }
 void CompilerDetector::step(const ProcessOutcome &o) {
-    if (o.exitCode != 0 || o.crashed || o.timedOut || !o.error.isEmpty()) {
-        finish(false, QStringLiteral("Проверка GCC не пройдена: ") + o.error +
-                          QString::fromLocal8Bit(o.standardError));
+    const auto error = probeFailure(o);
+    if (phase_ == Phase::IdentifyMpi) {
+        auto &mpi = configuration_.mpi;
+        if (error.isEmpty()) {
+            const auto version =
+                QString::fromLocal8Bit(o.standardOutput).trimmed().section('\n', 0, 0).trimmed();
+#ifdef Q_OS_WIN
+            mpi.available = version.contains("Microsoft MPI", Qt::CaseInsensitive);
+#else
+            mpi.available = version.contains("Open MPI", Qt::CaseInsensitive);
+#endif
+            if (mpi.available)
+                mpi.version = version;
+        }
+        mpi.diagnostic = mpi.available      ? QStringLiteral("Средство запуска MPI обнаружено.")
+                         : !error.isEmpty() ? QStringLiteral("Проверка MPI завершилась ошибкой. ") + error
+                                            : QStringLiteral("Версия средства запуска MPI не распознана.");
+        finish();
         return;
     }
-    if (phase_ == 1) {
+    if (phase_ == Phase::CompileOpenMp || phase_ == Phase::RunOpenMp) {
+        if (phase_ == Phase::CompileOpenMp && error.isEmpty()) {
+            phase_ = Phase::RunOpenMp;
+            auto openMpEnvironment = environment_;
+            openMpEnvironment.insert("OMP_DYNAMIC", "FALSE");
+            openMpEnvironment.insert("OMP_NUM_THREADS", "2");
+            openMpEnvironment.insert("OMP_THREAD_LIMIT", "2");
+            runner_.start(temporary_->filePath("openmp.exe"), {}, temporary_->path(), probeTimeoutMs,
+                          openMpEnvironment);
+            return;
+        }
+        auto &openMp = configuration_.openMp;
+        const int api = o.standardOutput.trimmed().toInt();
+        openMp.available = error.isEmpty() && api > 0;
+        if (openMp.available)
+            openMp.version = QStringLiteral("_OPENMP %1").arg(api);
+        openMp.diagnostic = openMp.available ? QStringLiteral("Проба с двумя потоками прошла.")
+                            : !error.isEmpty()
+                                ? QStringLiteral("Проверка OpenMP завершилась ошибкой. ") + error
+                                : QStringLiteral("Проба не вернула версию OpenMP.");
+        checkMpi();
+        return;
+    }
+    if (!error.isEmpty()) {
+        compilerFailed(QStringLiteral("Проверка GCC завершилась ошибкой. ") + error);
+        return;
+    }
+    if (phase_ == Phase::IdentifyCompiler) {
         configuration_.compilerVersion =
             QString::fromLocal8Bit(o.standardOutput).section('\n', 0, 0).trimmed();
         if (!configuration_.compilerVersion.contains("g++", Qt::CaseInsensitive) &&
             !configuration_.compilerVersion.contains("GCC")) {
-            finish(false, QStringLiteral("Выбранный инструмент не идентифицирован как GCC."));
+            compilerFailed(QStringLiteral("Выбранный инструмент не идентифицирован как GCC."));
             return;
         }
         temporary_ = std::make_unique<QTemporaryDir>();
-        QFile f(temporary_->filePath("probe.cpp"));
-        if (!temporary_->isValid() || !f.open(QIODevice::WriteOnly)) {
-            finish(false, QStringLiteral("Не удалось создать тест C++20."));
+        if (!temporary_->isValid() ||
+            !writeProbe(
+                temporary_->filePath("probe.cpp"),
+                "#include <span>\n#include <concepts>\nstatic_assert(std::integral<int>);\nint main(){int "
+                "a[]{1,2};return std::span(a).size()==2?0:1;}\n")) {
+            compilerFailed(QStringLiteral("Не удалось записать исходник пробы C++20."));
             return;
         }
-        f.write("#include <span>\n#include <concepts>\nstatic_assert(std::integral<int>);\nint main(){int "
-                "a[]{1,2};return std::span(a).size()==2?0:1;}\n");
-        f.close();
-        phase_ = 2;
+        phase_ = Phase::CompileCpp;
         runner_.start(configuration_.compilerPath, {"-std=c++20", "probe.cpp", "-o", "probe.exe"},
-                      temporary_->path(), 20000, environment_);
-    } else if (phase_ == 2) {
-        phase_ = 3;
-        runner_.start(temporary_->filePath("probe.exe"), {}, temporary_->path(), 5000, environment_);
-    } else
-        finish(true, QStringLiteral("GCC: компиляция и выполнение C++20 проверены."));
+                      temporary_->path(), compilationTimeoutMs, environment_);
+    } else if (phase_ == Phase::CompileCpp) {
+        phase_ = Phase::RunCpp;
+        runner_.start(temporary_->filePath("probe.exe"), {}, temporary_->path(), probeTimeoutMs,
+                      environment_);
+    } else if (phase_ == Phase::RunCpp) {
+        configuration_.available = true;
+        configuration_.diagnostic = QStringLiteral("Компиляция и выполнение C++20 проверены.");
+        checkOpenMp();
+    }
 }
 } // namespace pl

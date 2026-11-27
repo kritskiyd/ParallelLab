@@ -9,17 +9,21 @@ class CompilerDetector : public QObject {
   public:
     explicit CompilerDetector(QObject *parent = nullptr);
     void check(const QString &configuredPath = {});
-    bool busy() const { return phase_ != 0; }
+    bool busy() const { return phase_ != Phase::Idle; }
   signals:
     void finished(const pl::ToolchainConfiguration &configuration);
 
   private:
+    enum class Phase { Idle, IdentifyCompiler, CompileCpp, RunCpp, CompileOpenMp, RunOpenMp, IdentifyMpi };
     void step(const ProcessOutcome &outcome);
-    void finish(bool available, const QString &diagnostic);
+    void compilerFailed(const QString &diagnostic);
+    void checkOpenMp();
+    void checkMpi();
+    void finish();
     ProcessRunner runner_;
     std::unique_ptr<QTemporaryDir> temporary_;
     ToolchainConfiguration configuration_;
     QProcessEnvironment environment_;
-    int phase_ = 0;
+    Phase phase_ = Phase::Idle;
 };
 } // namespace pl

@@ -49,9 +49,14 @@ struct SystemSnapshot {
     QJsonObject toJson() const;
 };
 struct ToolchainConfiguration {
+    struct Capability {
+        QString path, version, diagnostic;
+        bool available = false;
+    };
     QString compilerPath, compilerVersion;
     bool available = false;
     QString diagnostic;
+    Capability openMp, mpi;
 };
 struct RunSample {
     int repetitionIndex = 0;

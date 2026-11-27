@@ -518,6 +518,72 @@ class ParallelLabTests : public QObject {
         QCOMPARE(result->status, ExecutionState::Completed);
         QVERIFY(result->standardOutput.contains("verification=OK"));
     }
+    void environmentProbesReportPathsAndVersions() {
+        if (!compiler_.available)
+            QSKIP("GCC unavailable");
+        ExperimentWindow ui(*fixture_);
+        ui.window.setPage(6);
+        auto *diagnostics = ui.window.findChild<QLabel *>("environmentDiagnostics");
+        QVERIFY(diagnostics);
+        QVERIFY(diagnostics->text().contains(QStringLiteral("ещё не выполнялась")));
+        ui.environment.check(compiler_.compilerPath);
+        QTRY_VERIFY_WITH_TIMEOUT(!ui.environment.checking(), 60000);
+        const auto checked = ui.environment.toolchain();
+        QVERIFY2(checked.available, qPrintable(checked.diagnostic));
+        QVERIFY2(checked.openMp.available, qPrintable(checked.openMp.diagnostic));
+        QCOMPARE(checked.openMp.path, checked.compilerPath);
+        QVERIFY(checked.openMp.version.startsWith("_OPENMP "));
+        QVERIFY(diagnostics->text().contains(checked.compilerPath));
+        QVERIFY(diagnostics->text().contains(checked.compilerVersion));
+        QVERIFY(diagnostics->text().contains(checked.openMp.version));
+        QVERIFY(diagnostics->text().contains(checked.mpi.diagnostic));
+#if defined(Q_OS_LINUX)
+        if (!QStandardPaths::findExecutable("mpiexec.openmpi").isEmpty())
+            QVERIFY2(checked.mpi.available, qPrintable(checked.mpi.diagnostic));
+#endif
+        if (checked.mpi.available) {
+            QVERIFY(QFileInfo(checked.mpi.path).isExecutable());
+            QVERIFY(!checked.mpi.version.isEmpty());
+            QVERIFY(diagnostics->text().contains(checked.mpi.path));
+            QVERIFY(diagnostics->text().contains(checked.mpi.version));
+        }
+
+        ui.environment.check(fixture_->temp.filePath("missing-g++"));
+        QTRY_VERIFY_WITH_TIMEOUT(!ui.environment.checking(), 60000);
+        const auto failed = ui.environment.toolchain();
+        QVERIFY(!failed.available);
+        QVERIFY(!failed.openMp.available);
+        QVERIFY(failed.compilerVersion.isEmpty());
+        QVERIFY(!failed.openMp.diagnostic.isEmpty());
+        QCOMPARE(failed.mpi.available, checked.mpi.available);
+        QCOMPARE(failed.mpi.path, checked.mpi.path);
+        QCOMPARE(failed.mpi.version, checked.mpi.version);
+    }
+    void missingMpiKeepsGccAndOpenMpAvailable() {
+        if (!compiler_.available)
+            QSKIP("GCC unavailable");
+        const QByteArray originalPath = qgetenv("PATH");
+        const QByteArray originalMpiBin = qgetenv("MSMPI_BIN");
+        const auto restore = qScopeGuard([&] {
+            qputenv("PATH", originalPath);
+            if (originalMpiBin.isNull())
+                qunsetenv("MSMPI_BIN");
+            else
+                qputenv("MSMPI_BIN", originalMpiBin);
+        });
+        qputenv("PATH", QFile::encodeName(fixture_->temp.path()));
+        qunsetenv("MSMPI_BIN");
+        CompilerDetector detector;
+        QSignalSpy finished(&detector, &CompilerDetector::finished);
+        detector.check(compiler_.compilerPath);
+        QTRY_COMPARE_WITH_TIMEOUT(finished.size(), 1, 60000);
+        const auto checked = qvariant_cast<ToolchainConfiguration>(finished.first().first());
+        QVERIFY2(checked.available, qPrintable(checked.diagnostic));
+        QVERIFY2(checked.openMp.available, qPrintable(checked.openMp.diagnostic));
+        QVERIFY(!checked.mpi.available);
+        QVERIFY(checked.mpi.path.isEmpty());
+        QVERIFY(!checked.mpi.diagnostic.isEmpty());
+    }
     void compilationError() {
         if (!compiler_.available)
             QSKIP("GCC unavailable");

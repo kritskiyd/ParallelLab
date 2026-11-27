@@ -331,12 +331,14 @@ QWidget *MainWindow::makeEnvironment() {
     auto *page = new QWidget;
     auto *layout = pageLayout(page);
     layout->addWidget(heading(QStringLiteral("Окружение")));
-    auto *check = new QPushButton(QStringLiteral("Проверить GCC / C++20"));
+    auto *check = new QPushButton(QStringLiteral("Проверить окружение"));
     check->setObjectName("primaryButton");
     layout->addWidget(check, 0, Qt::AlignLeft);
     connect(check, &QPushButton::clicked, this,
             [this] { environment_.check(settings_.value("compilerPath").toString()); });
     environmentInfo_ = new QLabel;
+    environmentInfo_->setObjectName("environmentDiagnostics");
+    environmentInfo_->setTextFormat(Qt::PlainText);
     environmentInfo_->setTextInteractionFlags(Qt::TextSelectableByMouse);
     environmentInfo_->setWordWrap(true);
     layout->addWidget(environmentInfo_);
@@ -444,16 +446,37 @@ void MainWindow::refresh() {
 }
 void MainWindow::refreshEnvironment() {
     const auto &c = environment_.toolchain();
-    availability_->setText((environment_.checking() ? QStringLiteral("GCC: проверка…")
+    availability_->setText((environment_.checking() ? QStringLiteral("Проверка окружения…")
                             : c.available           ? QStringLiteral("Sequential C++: доступен")
                                           : QStringLiteral("Sequential C++: компилятор не настроен")) +
                            QStringLiteral("    |    OpenMP, MPI, CUDA: следующая итерация"));
-    environmentInfo_->setText(
-        QStringLiteral("%1\n\n%2\n%3\n\nOpenMP: не реализован\nMPI: не реализован\nCUDA-транслятор: "
-                       "реализация не выбрана\nCUDA Native: следующий выпуск")
-            .arg(environment_.checking() ? QStringLiteral("Проверка компиляции и запуска C++20…")
-                                         : c.diagnostic,
-                 c.compilerPath, c.compilerVersion));
+    const auto toolText = [](const QString &name, bool available, const QString &path, const QString &version,
+                             const QString &diagnostic) {
+        QStringList lines{
+            name + (available ? QStringLiteral(" — доступно") : QStringLiteral(" — недоступно")), diagnostic};
+        if (!path.isEmpty())
+            lines.append(QStringLiteral("Путь: ") + path);
+        if (!version.isEmpty())
+            lines.append(QStringLiteral("Версия: ") + version);
+        return lines.join('\n');
+    };
+    QString diagnostics;
+    if (environment_.checking()) {
+        diagnostics = QStringLiteral("Проверяются GCC, OpenMP и MPI Runtime…");
+    } else if (c.diagnostic.isEmpty()) {
+        diagnostics = QStringLiteral("Проверка окружения ещё не выполнялась.");
+    } else {
+        const QStringList tools{toolText(QStringLiteral("GCC / C++20"), c.available, c.compilerPath,
+                                         c.compilerVersion, c.diagnostic),
+                                toolText(QStringLiteral("OpenMP"), c.openMp.available, c.openMp.path,
+                                         c.openMp.version, c.openMp.diagnostic),
+                                toolText(QStringLiteral("MPI Runtime"), c.mpi.available, c.mpi.path,
+                                         c.mpi.version, c.mpi.diagnostic)};
+        diagnostics = tools.join("\n\n");
+    }
+    diagnostics +=
+        QStringLiteral("\n\nCUDA-транслятор: реализация не выбрана\nCUDA Native: следующий выпуск");
+    environmentInfo_->setText(diagnostics);
     refreshContext();
 }
 void MainWindow::refreshResults() {

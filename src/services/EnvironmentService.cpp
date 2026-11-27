@@ -9,7 +9,7 @@ EnvironmentService::EnvironmentService(QObject *parent) : QObject(parent) {
 void EnvironmentService::check(const QString &path) {
     if (checking())
         return;
-    toolchain_.available = false;
+    toolchain_ = {};
     detector_.check(path);
     emit changed();
 }
