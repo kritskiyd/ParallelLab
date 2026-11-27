@@ -1172,6 +1172,79 @@ int main() {
         QCOMPARE(legacyResults.size(), 1);
         QCOMPARE(legacyResults[0].configuration.environment, ExecutionEnvironment::Native);
     }
+    void reopensExperimentAndHistoricalCodeAfterRestart() {
+        if (!compiler_.available)
+            QSKIP("GCC unavailable");
+        const QDir root(fixture_->temp.path());
+        const auto databasePath = root.filePath("restart-history.sqlite");
+        const QString relative = "src/sequential/main.cpp";
+        const QString original =
+            "#include <iostream>\nint main() { std::cout << \"restart verification\\n\"; }\n";
+        const QString revised = "// edited after execution\nint main() { return 0; }\n";
+        QString manifest;
+        RunResult recorded;
+        {
+            DatabaseManager database;
+            QVERIFY2(database.open(databasePath, &fixture_->error), qPrintable(fixture_->error));
+            ExperimentRepository experiments(database.database());
+            RunRepository runs(database.database());
+            ExperimentService service(experiments);
+            QVERIFY(
+                service.create(QStringLiteral("Проверка восстановления"), {}, root.path(), &fixture_->error));
+            QVERIFY(service.saveSource(relative, original, &fixture_->error));
+            manifest = QDir(service.current()->directory).filePath("experiment.json");
+            ExecutionService execution(runs, root.filePath("restart-runs"),
+                                       std::make_unique<SequentialBackend>());
+            RunConfiguration configuration;
+            configuration.size = 17;
+            configuration.repetitions = 2;
+            QSignalSpy done(&execution, &ExecutionService::finished);
+            QVERIFY(execution.start(*service.current(), configuration, compiler_, &fixture_->error));
+            QTRY_COMPARE_WITH_TIMEOUT(done.size(), 1, 60000);
+            recorded = qvariant_cast<RunResult>(done.first().first());
+            QCOMPARE(recorded.status, ExecutionState::Completed);
+            QVERIFY(recorded.savedInHistory);
+            QVERIFY(service.saveSource(relative, revised, &fixture_->error));
+            service.closeCurrent();
+        }
+        DatabaseManager database;
+        QVERIFY2(database.open(databasePath, &fixture_->error), qPrintable(fixture_->error));
+        ExperimentRepository experiments(database.database());
+        RunRepository runs(database.database());
+        ExperimentService service(experiments);
+        QVERIFY2(service.open(manifest, &fixture_->error), qPrintable(fixture_->error));
+        QCOMPARE(service.current()->id, recorded.experimentId);
+        QCOMPARE(service.readSource(relative, &fixture_->error), revised);
+        const auto history = runs.list(recorded.experimentId, &fixture_->error);
+        QCOMPARE(history.size(), 1);
+        const auto &restored = history.first();
+        QCOMPARE(restored.id, recorded.id);
+        QCOMPARE(restored.implementationId, recorded.implementationId);
+        QCOMPARE(restored.sourceHash, recorded.sourceHash);
+        QCOMPARE(restored.snapshot.id, recorded.snapshot.id);
+        QCOMPARE(restored.snapshot.toJson(), recorded.snapshot.toJson());
+        QCOMPARE(restored.configuration.toJson(), recorded.configuration.toJson());
+        QCOMPARE(restored.standardOutput, recorded.standardOutput);
+        QCOMPARE(restored.samples.size(), 2);
+        QFile copy(QDir(restored.sourceDirectory).filePath(relative));
+        QVERIFY(copy.open(QIODevice::ReadOnly));
+        QCOMPARE(QString::fromUtf8(copy.readAll()), original);
+
+        EnvironmentService environment;
+        ExecutionService execution(runs, root.filePath("restart-runs"),
+                                   std::make_unique<SequentialBackend>());
+        RunHistoryService historyService(runs);
+        SystemInfoService system;
+        QSettings settings(root.filePath("restart-settings.ini"), QSettings::IniFormat);
+        MainWindow window(service, environment, execution, historyService, system, settings);
+        window.setPage(3);
+        const auto details = window.findChild<QPlainTextEdit *>("resultDetails")->toPlainText();
+        QVERIFY(details.contains(QStringLiteral("Размер матрицы N: 17")));
+        QVERIFY(details.contains(restored.sourceHash));
+        QVERIFY(details.contains(restored.sourceDirectory));
+        QVERIFY(details.contains("restart verification"));
+        QCOMPARE(window.findChild<QTableWidget *>("samplesTable")->rowCount(), 2);
+    }
     void unicodeAndSpaces() {
         if (!compiler_.available)
             QSKIP("GCC unavailable");
