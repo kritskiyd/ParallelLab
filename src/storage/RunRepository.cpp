@@ -82,12 +82,19 @@ int RunRepository::count() const {
     return q.exec("SELECT count(*) FROM runs") && q.next() ? q.value(0).toInt() : 0;
 }
 QVector<RunResult> RunRepository::list(const QString &experimentId, QString *error) const {
+    if (error)
+        error->clear();
+    const auto reportUnreadable = [error](const QString &id) {
+        if (error && error->isEmpty())
+            *error = QStringLiteral("Недоступны сохранённые данные запуска %1.").arg(id);
+    };
     QSqlQuery q(database_);
-    QString sql = "SELECT r.*,e.name,s.payload_json FROM runs r JOIN experiments e ON r.experiment_id=e.id "
-                  "JOIN system_snapshots s ON s.id=r.system_snapshot_id";
+    QString sql =
+        "SELECT r.*,e.name,s.payload_json FROM runs r LEFT JOIN experiments e ON r.experiment_id=e.id "
+        "LEFT JOIN system_snapshots s ON s.id=r.system_snapshot_id";
     if (!experimentId.isEmpty())
-        sql += " WHERE experiment_id=?";
-    sql += " ORDER BY created_at DESC LIMIT 200";
+        sql += " WHERE r.experiment_id=?";
+    sql += " ORDER BY r.created_at DESC LIMIT 200";
     q.prepare(sql);
     if (!experimentId.isEmpty())
         q.addBindValue(experimentId);
@@ -104,18 +111,30 @@ QVector<RunResult> RunRepository::list(const QString &experimentId, QString *err
         r.experimentId = q.value(1).toString();
         r.implementationId = q.value(2).toString();
         r.technology = static_cast<Technology>(q.value(3).toInt());
-        const auto c = QJsonDocument::fromJson(q.value(4).toByteArray()).object();
-        const QString environment = c["executionEnvironment"].toString(QStringLiteral("native"));
+        const auto configuration = QJsonDocument::fromJson(q.value(4).toByteArray());
+        const auto snapshot = QJsonDocument::fromJson(q.value(19).toByteArray());
+        if (!configuration.isObject() || !snapshot.isObject() || q.value(18).isNull()) {
+            reportUnreadable(r.id);
+            continue;
+        }
+        const auto c = configuration.object();
+        const auto environmentValue = c.value("executionEnvironment");
+        const QString environment =
+            environmentValue.isUndefined() ? QStringLiteral("native") : environmentValue.toString();
         if (environment != "native" && environment != "docker") {
-            if (error)
-                *error = QStringLiteral("В истории указана неизвестная среда выполнения.");
-            return {};
+            reportUnreadable(r.id);
+            continue;
         }
         r.configuration.environment =
             environment == "docker" ? ExecutionEnvironment::Docker : ExecutionEnvironment::Native;
         r.configuration.size = c["size"].toInt();
         r.configuration.repetitions = c["repetitions"].toInt();
         r.configuration.timeoutMs = c["timeoutMs"].toInt();
+        if (!r.configuration.hasValidSize() || !r.configuration.hasValidRepetitions() ||
+            r.configuration.timeoutMs <= 0) {
+            reportUnreadable(r.id);
+            continue;
+        }
         for (const auto &a : c["arguments"].toArray())
             r.configuration.arguments.append(a.toString());
         if (r.technology == Technology::OpenMP && c.contains("openMpThreads"))
@@ -137,7 +156,7 @@ QVector<RunResult> RunRepository::list(const QString &experimentId, QString *err
         r.standardError = q.value(16).toString();
         r.buildOutput = q.value(17).toString();
         r.experimentName = q.value(18).toString();
-        const auto s = QJsonDocument::fromJson(q.value(19).toByteArray()).object();
+        const auto s = snapshot.object();
         r.snapshot.cpuModel = s["cpuModel"].toString();
         r.snapshot.logicalCores = s["logicalCores"].toInt();
         r.snapshot.osName = s["osName"].toString();
@@ -156,18 +175,21 @@ QVector<RunResult> RunRepository::list(const QString &experimentId, QString *err
         samples.prepare("SELECT repetition_index,execution_time_ms,status,exit_code,process_elapsed_ms "
                         "FROM run_samples WHERE run_id=? ORDER BY repetition_index");
         samples.addBindValue(r.id);
-        if (samples.exec())
-            while (samples.next()) {
-                RunSample sample;
-                sample.repetitionIndex = samples.value(0).toInt();
-                if (!samples.value(1).isNull())
-                    sample.executionTimeMs = samples.value(1).toDouble();
-                sample.status = static_cast<ExecutionState>(samples.value(2).toInt());
-                sample.exitCode = samples.value(3).toInt();
-                if (!samples.value(4).isNull())
-                    sample.processElapsedMs = samples.value(4).toDouble();
-                r.samples.append(sample);
-            }
+        if (!samples.exec()) {
+            reportUnreadable(r.id);
+            continue;
+        }
+        while (samples.next()) {
+            RunSample sample;
+            sample.repetitionIndex = samples.value(0).toInt();
+            if (!samples.value(1).isNull())
+                sample.executionTimeMs = samples.value(1).toDouble();
+            sample.status = static_cast<ExecutionState>(samples.value(2).toInt());
+            sample.exitCode = samples.value(3).toInt();
+            if (!samples.value(4).isNull())
+                sample.processElapsedMs = samples.value(4).toDouble();
+            r.samples.append(sample);
+        }
         result.append(r);
     }
     return result;

@@ -5,6 +5,7 @@
 #include <QComboBox>
 #include <QDir>
 #include <QFileDialog>
+#include <QFileInfo>
 #include <QHeaderView>
 #include <QJsonDocument>
 #include <QLabel>
@@ -107,6 +108,16 @@ void cell(QTableWidget *t, int row, int column, const QString &text) {
 QString timeText(const RunResult &r) {
     return r.representativeTimeMs ? QString::number(*r.representativeTimeMs, 'f', 3)
                                   : QStringLiteral("Нет измерения");
+}
+QString verificationText(const RunResult &result) {
+    QString message = QStringLiteral("Программа не сообщила результат проверки");
+    const auto prefix = QStringLiteral("verification=");
+    for (const auto &line : result.standardOutput.split('\n')) {
+        const auto value = line.trimmed();
+        if (value.startsWith(prefix) && value.size() > prefix.size())
+            message = value.mid(prefix.size());
+    }
+    return message;
 }
 } // namespace
 MainWindow::MainWindow(ExperimentService &experiments, EnvironmentService &environment,
@@ -295,6 +306,12 @@ QWidget *MainWindow::makeResults() {
     auto *page = new QWidget;
     auto *layout = pageLayout(page);
     layout->addWidget(heading(QStringLiteral("Результаты")));
+    historyError_ = new QLabel;
+    historyError_->setObjectName("errorLabel");
+    historyError_->setTextFormat(Qt::PlainText);
+    historyError_->setWordWrap(true);
+    historyError_->hide();
+    layout->addWidget(historyError_);
     auto *splitter = new QSplitter(Qt::Vertical);
     results_ = table({QStringLiteral("Дата"), QStringLiteral("Эксперимент"), QStringLiteral("Технология"),
                       QStringLiteral("Статус"), QStringLiteral("Медиана, мс"), QStringLiteral("Повторы"),
@@ -304,18 +321,30 @@ QWidget *MainWindow::makeResults() {
     resultDetails_->setObjectName("resultDetails");
     resultDetails_->setReadOnly(true);
     resultDetails_->setPlaceholderText(QStringLiteral("Сохранённых запусков пока нет."));
+    samplesTable_ =
+        table({QStringLiteral("Повтор"), QStringLiteral("Статус"), QStringLiteral("Код выхода"),
+               QStringLiteral("Время измерения, мс"), QStringLiteral("Длительность процесса, мс")});
+    samplesTable_->setObjectName("samplesTable");
+    samplesTable_->setAccessibleName(QStringLiteral("Измерения выбранного запуска"));
     splitter->addWidget(results_);
     splitter->addWidget(resultDetails_);
-    splitter->setSizes({360, 220});
+    splitter->addWidget(samplesTable_);
+    splitter->setSizes({230, 270, 150});
+    samplesTable_->hide();
     layout->addWidget(splitter);
     connect(results_, &QTableWidget::itemSelectionChanged, this, [this] {
         const int row = results_->currentRow();
-        if (row < 0 || row >= shownResults_.size())
+        if (row < 0 || row >= shownResults_.size() || results_->selectedItems().isEmpty()) {
+            resultDetails_->clear();
+            samplesTable_->setRowCount(0);
+            samplesTable_->hide();
             return;
+        }
         const auto &r = shownResults_[row];
         QStringList lines{
             r.experimentName + " | " + stateName(r.status),
             QStringLiteral("Технология: ") + technologyName(r.technology),
+            QStringLiteral("Проверка результата: ") + verificationText(r),
             QStringLiteral("Медиана времени процесса: %1 мс").arg(timeText(r)),
             QStringLiteral("Метрика: wall-clock process time; включает запуск и завершение процесса."),
             QStringLiteral("\nПараметры запуска"),
@@ -336,6 +365,9 @@ QWidget *MainWindow::makeResults() {
                                  QStringLiteral("Версия GCC: ") + savedVersion("gcc", r.compilerVersion),
                                  QStringLiteral("Флаги: ") + r.compilerFlags.join(' '),
                                  QStringLiteral("SHA-256 исходников: ") + r.sourceHash});
+        lines.append(QFileInfo(r.sourceDirectory).isDir()
+                         ? QStringLiteral("Копия исходников: ") + r.sourceDirectory
+                         : QStringLiteral("Папка копии исходников недоступна: ") + r.sourceDirectory);
         if (r.technology == Technology::OpenMP)
             lines.append(QStringLiteral("Версия OpenMP: ") + savedVersion("openMp"));
         if (r.technology == Technology::MPI)
@@ -346,18 +378,20 @@ QWidget *MainWindow::makeResults() {
                           ? r.snapshot.capturedAt.toLocalTime().toString(Qt::ISODate)
                           : QStringLiteral("Неизвестно")));
         lines.append(systemLines(r.snapshot));
-        lines.append(QStringLiteral("\nОтдельные повторы"));
-        for (const auto &sample : r.samples) {
-            QString duration = QStringLiteral("Нет измерения");
-            if (sample.executionTimeMs)
-                duration = QString::number(*sample.executionTimeMs, 'f', 3) + QStringLiteral(" мс");
-            else if (sample.processElapsedMs)
-                duration =
-                    QStringLiteral("До завершения процесса: %1 мс").arg(*sample.processElapsedMs, 0, 'f', 3);
-            lines.append(QStringLiteral("%1. %2 | %3")
-                             .arg(sample.repetitionIndex)
-                             .arg(stateName(sample.status), duration));
+        samplesTable_->setRowCount(r.samples.size());
+        for (int index = 0; index < r.samples.size(); ++index) {
+            const auto &sample = r.samples[index];
+            cell(samplesTable_, index, 0, QString::number(sample.repetitionIndex));
+            cell(samplesTable_, index, 1, stateName(sample.status));
+            cell(samplesTable_, index, 2, QString::number(sample.exitCode));
+            cell(samplesTable_, index, 3,
+                 sample.executionTimeMs ? QString::number(*sample.executionTimeMs, 'f', 3)
+                                        : QStringLiteral("Нет измерения"));
+            cell(samplesTable_, index, 4,
+                 sample.processElapsedMs ? QString::number(*sample.processElapsedMs, 'f', 3)
+                                         : QStringLiteral("Неизвестно"));
         }
+        samplesTable_->setVisible(!r.samples.isEmpty());
         lines << QStringLiteral("\nСтандартный вывод (stdout)") << r.standardOutput
               << QStringLiteral("\nОшибки (stderr)") << r.standardError << QStringLiteral("\nВывод сборки")
               << r.buildOutput;
@@ -530,6 +564,8 @@ void MainWindow::refreshEnvironment() {
 void MainWindow::refreshResults() {
     QString error;
     shownResults_ = history_.list({}, &error);
+    historyError_->setText(error);
+    historyError_->setVisible(!error.isEmpty());
     if (!error.isEmpty())
         statusBar()->showMessage(error);
     results_->setRowCount(shownResults_.size());
@@ -557,6 +593,8 @@ void MainWindow::refreshResults() {
         results_->selectRow(0);
     } else {
         resultDetails_->clear();
+        samplesTable_->setRowCount(0);
+        samplesTable_->hide();
     }
 }
 bool MainWindow::canSwitchExperiment() {

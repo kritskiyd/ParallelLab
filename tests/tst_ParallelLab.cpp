@@ -36,6 +36,7 @@
 #include <QTimer>
 #include <QTreeWidget>
 #include <QtTest>
+#include <algorithm>
 #include <functional>
 using namespace pl;
 
@@ -1038,6 +1039,58 @@ int main() {
         QFile original(QDir(stored.first().sourceDirectory).filePath("src/sequential/main.cpp"));
         QVERIFY(original.open(QIODevice::ReadOnly));
         QCOMPARE(QString::fromUtf8(original.readAll()), originalCode);
+    }
+    void resultDetailsUseStoredMeasurementsAndReportDamage() {
+        if (!compiler_.available)
+            QSKIP("GCC unavailable");
+        QVERIFY(fixture_->create());
+        RunConfiguration original;
+        original.size = 7;
+        original.repetitions = 2;
+        const auto first = execute(original);
+        QVERIFY(first && first->savedInHistory);
+        QCOMPARE(first->samples.size(), 2);
+        QVERIFY(fixture_->code("int main() { return 0; }\n"));
+        const auto second = execute();
+        QVERIFY(second && second->savedInHistory);
+        QVERIFY(first->sourceHash != second->sourceHash);
+
+        ExperimentWindow ui(*fixture_);
+        ui.window.setPage(3);
+        auto *results = ui.window.findChild<QTableWidget *>("resultsTable");
+        auto *samples = ui.window.findChild<QTableWidget *>("samplesTable");
+        auto *details = ui.window.findChild<QPlainTextEdit *>("resultDetails");
+        QCOMPARE(results->rowCount(), 2);
+        QCOMPARE(samples->rowCount(), 1);
+        results->selectRow(1);
+        QCOMPARE(samples->rowCount(), 2);
+        QVERIFY(details->toPlainText().contains(first->sourceHash));
+        QVERIFY(details->toPlainText().contains(first->sourceDirectory));
+        QVERIFY(details->toPlainText().contains(QStringLiteral("Размер матрицы N: 7")));
+        QVERIFY(details->toPlainText().contains(QStringLiteral("Проверка результата: OK")));
+        for (int index = 0; index < first->samples.size(); ++index) {
+            const auto &sample = first->samples.at(index);
+            QVERIFY(sample.executionTimeMs);
+            QCOMPARE(samples->item(index, 0)->text(), QString::number(sample.repetitionIndex));
+            QCOMPARE(samples->item(index, 3)->text(), QString::number(*sample.executionTimeMs, 'f', 3));
+        }
+
+        QSqlQuery corrupt(fixture_->db.database());
+        corrupt.prepare("UPDATE runs SET configuration_json=? WHERE id=?");
+        corrupt.addBindValue(QStringLiteral("{"));
+        corrupt.addBindValue(second->id);
+        QVERIFY(corrupt.exec());
+        QVERIFY(QDir().rename(first->sourceDirectory, first->sourceDirectory + "-moved"));
+        ExperimentWindow damaged(*fixture_);
+        damaged.window.setPage(3);
+        QCOMPARE(damaged.window.findChild<QTableWidget *>("resultsTable")->rowCount(), 1);
+        QCOMPARE(damaged.window.findChild<QTableWidget *>("samplesTable")->rowCount(), 2);
+        const auto remaining = damaged.window.findChild<QPlainTextEdit *>("resultDetails")->toPlainText();
+        QVERIFY(remaining.contains(first->sourceHash));
+        QVERIFY(remaining.contains(QStringLiteral("Папка копии исходников недоступна")));
+        const auto messages = damaged.window.findChildren<QLabel *>("errorLabel");
+        QVERIFY(std::any_of(messages.cbegin(), messages.cend(),
+                            [&](const QLabel *label) { return label->text().contains(second->id); }));
     }
     void persistentResultsAfterDatabaseReopen_data() {
         QTest::addColumn<bool>("legacySchema");

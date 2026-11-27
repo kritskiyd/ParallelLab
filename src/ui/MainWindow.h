@@ -62,7 +62,9 @@ class MainWindow : public QMainWindow {
     QComboBox *selector_;
     QPushButton *openCurrent_;
     QLabel *context_, *experimentCount_, *runCount_, *availability_, *environmentInfo_, *systemInfo_;
+    QLabel *historyError_;
     QTableWidget *recentExperiments_, *experimentList_, *recentRuns_, *results_;
+    QTableWidget *samplesTable_;
     QPlainTextEdit *resultDetails_;
     QLineEdit *compilerPath_;
     QVector<RunResult> shownResults_;
