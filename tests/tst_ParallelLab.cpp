@@ -609,6 +609,37 @@ class ParallelLabTests : public QObject {
         QVERIFY(explicitlyAbsent.isBool());
         QVERIFY(!explicitlyAbsent.toBool());
     }
+    void cudaCpuEnvironmentUpdatesAfterFailedCheck() {
+        if (!compiler_.available)
+            QSKIP("GCC unavailable");
+        const auto originalDevices = qgetenv("CUDA_VISIBLE_DEVICES");
+        const auto restore = qScopeGuard([&] {
+            if (originalDevices.isNull())
+                qunsetenv("CUDA_VISIBLE_DEVICES");
+            else
+                qputenv("CUDA_VISIBLE_DEVICES", originalDevices);
+        });
+        qputenv("CUDA_VISIBLE_DEVICES", "-1");
+        ExperimentWindow ui(*fixture_);
+        ui.window.setPage(6);
+        auto *diagnostics = ui.window.findChild<QLabel *>("environmentDiagnostics");
+        QVERIFY(diagnostics);
+        ui.environment.check(compiler_.compilerPath);
+        QTRY_VERIFY_WITH_TIMEOUT(!ui.environment.checking(), 70000);
+        const auto checked = ui.environment.toolchain().cudaCpu;
+        QVERIFY2(checked.available, qPrintable(checked.diagnostic));
+        QCOMPARE(checked.path, compiler_.compilerPath);
+        QCOMPARE(checked.version, CudaCpuTranslator{}.version());
+        QVERIFY(checked.diagnostic.contains("C++17"));
+        QVERIFY(diagnostics->text().contains(QStringLiteral("CUDA-транслятор / CPU — доступно")));
+        ui.environment.check(fixture_->temp.filePath("missing-cxx17"));
+        QTRY_VERIFY_WITH_TIMEOUT(!ui.environment.checking(), 70000);
+        const auto failed = ui.environment.toolchain().cudaCpu;
+        QVERIFY(!failed.available);
+        QVERIFY(failed.path.isEmpty());
+        QVERIFY(failed.diagnostic.contains(QStringLiteral("Укажите рабочий GCC")));
+        QVERIFY(diagnostics->text().contains(QStringLiteral("CUDA-транслятор / CPU — недоступно")));
+    }
     void missingMpiKeepsGccAndOpenMpAvailable() {
         if (!compiler_.available)
             QSKIP("GCC unavailable");

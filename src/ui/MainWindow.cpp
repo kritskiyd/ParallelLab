@@ -533,7 +533,7 @@ void MainWindow::refreshEnvironment() {
     };
     QString diagnostics;
     if (environment_.checking()) {
-        diagnostics = QStringLiteral("Проверяются GCC, OpenMP и MPI Runtime…");
+        diagnostics = QStringLiteral("Проверяются GCC, OpenMP, MPI Runtime и CUDA-транслятор / CPU…");
     } else if (c.diagnostic.isEmpty()) {
         diagnostics = QStringLiteral("Проверка окружения ещё не выполнялась.");
     } else {
@@ -553,11 +553,12 @@ void MainWindow::refreshEnvironment() {
                                 toolText(QStringLiteral("OpenMP"), c.openMp.available, c.openMp.path,
                                          c.openMp.version, c.openMp.diagnostic),
                                 toolText(QStringLiteral("MPI Runtime"), c.mpi.available, c.mpi.path,
-                                         c.mpi.version, mpiDiagnostics)};
+                                         c.mpi.version, mpiDiagnostics),
+                                toolText(QStringLiteral("CUDA-транслятор / CPU"), c.cudaCpu.available,
+                                         c.cudaCpu.path, c.cudaCpu.version, c.cudaCpu.diagnostic)};
         diagnostics = tools.join("\n\n");
     }
-    diagnostics +=
-        QStringLiteral("\n\nCUDA-транслятор: реализация не выбрана\nCUDA Native: следующий выпуск");
+    diagnostics += QStringLiteral("\n\nCUDA Native: следующий выпуск");
     environmentInfo_->setText(diagnostics);
     refreshContext();
 }

@@ -61,7 +61,7 @@ struct ToolchainConfiguration {
     QString compilerPath, compilerVersion;
     bool available = false;
     QString diagnostic;
-    Capability openMp, mpi;
+    Capability openMp, mpi, cudaCpu;
     QString mpiCompilerWrapper, mpiIncludeDirectory, mpiLibraryFile;
     bool hasMpiBuildTools() const {
         return !mpiCompilerWrapper.isEmpty() || (!mpiIncludeDirectory.isEmpty() && !mpiLibraryFile.isEmpty());

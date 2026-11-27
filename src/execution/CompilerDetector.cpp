@@ -1,4 +1,5 @@
 #include "CompilerDetector.h"
+#include "execution/cuda/CudaCpuTranslator.h"
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
@@ -31,6 +32,7 @@ void CompilerDetector::check(const QString &configuredPath) {
     if (busy())
         return;
     configuration_ = {};
+    configuration_.cudaCpu.version = CudaCpuTranslator{}.version();
     configuration_.compilerPath = configuredPath.isEmpty() ? QStandardPaths::findExecutable("g++")
                                                            : QFileInfo(configuredPath).absoluteFilePath();
     if (configuration_.compilerPath.isEmpty() || !QFileInfo(configuration_.compilerPath).isExecutable()) {
@@ -45,7 +47,31 @@ void CompilerDetector::check(const QString &configuredPath) {
 void CompilerDetector::compilerFailed(const QString &diagnostic) {
     configuration_.diagnostic = diagnostic;
     configuration_.openMp.diagnostic = QStringLiteral("Требуется рабочий GCC с поддержкой C++20.");
+    configuration_.cudaCpu.diagnostic =
+        QStringLiteral("Компилятор не прошёл проверку. Укажите рабочий GCC в настройках.");
     checkMpi();
+}
+void CompilerDetector::checkCudaCpu() {
+    auto &cuda = configuration_.cudaCpu;
+    cuda.path = configuration_.compilerPath;
+    const auto generated = CudaCpuTranslator{}.translate(QStringLiteral(R"CPP(
+__global__ void probe(int *out) { out[threadIdx.x] = int(threadIdx.x) * 2; }
+int main() { int out[2]{}; probe<<<1, 2>>>(out); return out[1] == 2 ? 0 : 1; }
+)CPP"));
+    QFile header(":/cuda-cpu/parallellab_cuda_cpu.h");
+    if (!generated.error.isEmpty() || !header.open(QIODevice::ReadOnly) ||
+        !writeProbe(temporary_->filePath("parallellab_cuda_cpu.h"), header.readAll()) ||
+        !writeProbe(temporary_->filePath("cuda-probe.cpp"), generated.source.toUtf8())) {
+        cuda.diagnostic = QStringLiteral(
+            "Не удалось подготовить пробу CPU-транслятора. Проверьте сборку и доступ к временному каталогу.");
+        if (!generated.error.isEmpty())
+            cuda.diagnostic += ' ' + generated.error;
+        checkOpenMp();
+        return;
+    }
+    phase_ = Phase::CompileCudaCpu;
+    runner_.start(configuration_.compilerPath, {"-std=c++17", "cuda-probe.cpp", "-o", "cuda-probe.exe"},
+                  temporary_->path(), compilationTimeoutMs, environment_);
 }
 void CompilerDetector::checkOpenMp() {
     configuration_.openMp.path = configuration_.compilerPath;
@@ -130,6 +156,23 @@ void CompilerDetector::finish() {
 }
 void CompilerDetector::step(const ProcessOutcome &o) {
     const auto error = probeFailure(o);
+    if (phase_ == Phase::CompileCudaCpu || phase_ == Phase::RunCudaCpu) {
+        if (phase_ == Phase::CompileCudaCpu && error.isEmpty()) {
+            phase_ = Phase::RunCudaCpu;
+            runner_.start(temporary_->filePath("cuda-probe.exe"), {}, temporary_->path(), probeTimeoutMs,
+                          environment_);
+            return;
+        }
+        auto &cuda = configuration_.cudaCpu;
+        cuda.available = error.isEmpty();
+        cuda.diagnostic = cuda.available
+                              ? QStringLiteral("Трансляция, сборка C++17 и вычисление на CPU проверены.")
+                              : QStringLiteral("Проба CPU-транслятора завершилась ошибкой. Проверьте GCC и "
+                                               "доступ к временному каталогу. ") +
+                                    error;
+        checkOpenMp();
+        return;
+    }
     if (phase_ == Phase::IdentifyMpi) {
         auto &mpi = configuration_.mpi;
         if (error.isEmpty()) {
@@ -203,7 +246,7 @@ void CompilerDetector::step(const ProcessOutcome &o) {
     } else if (phase_ == Phase::RunCpp) {
         configuration_.available = true;
         configuration_.diagnostic = QStringLiteral("Компиляция и выполнение C++20 проверены.");
-        checkOpenMp();
+        checkCudaCpu();
     }
 }
 } // namespace pl

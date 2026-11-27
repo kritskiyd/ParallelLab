@@ -14,9 +14,20 @@ class CompilerDetector : public QObject {
     void finished(const pl::ToolchainConfiguration &configuration);
 
   private:
-    enum class Phase { Idle, IdentifyCompiler, CompileCpp, RunCpp, CompileOpenMp, RunOpenMp, IdentifyMpi };
+    enum class Phase {
+        Idle,
+        IdentifyCompiler,
+        CompileCpp,
+        RunCpp,
+        CompileCudaCpu,
+        RunCudaCpu,
+        CompileOpenMp,
+        RunOpenMp,
+        IdentifyMpi
+    };
     void step(const ProcessOutcome &outcome);
     void compilerFailed(const QString &diagnostic);
+    void checkCudaCpu();
     void checkOpenMp();
     void checkMpi();
     void finish();
