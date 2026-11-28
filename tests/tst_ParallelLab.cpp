@@ -1,3 +1,4 @@
+#include "execution/backends/CudaCpuBackend.h"
 #include "execution/backends/MpiBackend.h"
 #include "execution/backends/OpenMpBackend.h"
 #include "execution/backends/SequentialBackend.h"
@@ -806,6 +807,94 @@ class ParallelLabTests : public QObject {
         QVERIFY(originalFile.open(QIODevice::ReadOnly));
         QCOMPARE(originalFile.readAll(), original);
         warning()->accept();
+    }
+    void cudaRunFromWorkspaceMatchesSequentialResult() {
+        if (!compiler_.available)
+            QSKIP("GCC unavailable");
+        QVERIFY2(compiler_.cudaCpu.available, qPrintable(compiler_.cudaCpu.diagnostic));
+        const QDir root(fixture_->temp.path());
+        const QString kernelPath = "kernels/add.cu";
+        QFile sample(":/test-fixtures/cuda_vector_add.cu");
+        QVERIFY(sample.open(QIODevice::ReadOnly));
+        const auto original = sample.readAll();
+        QVERIFY(root.mkdir("kernels"));
+        QVERIFY(writeBytes(root.filePath(kernelPath), original));
+        QVERIFY(writeBytes(root.filePath("main.cpp"),
+                           "#include <cstdio>\n"
+                           "int main() {\n"
+                           "    const int a[] = {1, 2, 3}, b[] = {4, 5, 6};\n"
+                           "    for (int i = 0; i < 3; ++i) std::printf(\"%d \", a[i] + b[i]);\n"
+                           "}\n"));
+        auto manifest = candidateManifest();
+        manifest["formatVersion"] = 2;
+        auto implementations = manifest["implementations"].toArray();
+        const auto cudaId = newId();
+        implementations.append(
+            QJsonObject{{"id", cudaId}, {"technology", 3}, {"sourceFiles", QJsonArray{kernelPath}}});
+        manifest["implementations"] = implementations;
+        const auto path = root.filePath("experiment.json");
+        QVERIFY(writeBytes(path, QJsonDocument(manifest).toJson()));
+        QVERIFY2(fixture_->service->open(path, &fixture_->error), qPrintable(fixture_->error));
+
+        ExperimentWindow ui(*fixture_);
+        ui.execution.addBackend(std::make_unique<CudaCpuBackend>());
+        ui.settings.setValue("trustedCodeAccepted", true);
+        ui.environment.check(compiler_.compilerPath);
+        QTRY_VERIFY_WITH_TIMEOUT(!ui.environment.checking(), 60000);
+        QVERIFY(ui.execution.canExecute(Technology::CudaTranslator, ui.environment.toolchain()));
+        ui.window.show();
+        ui.window.setPage(2);
+        auto *run = ui.window.findChild<QPushButton *>("runButton");
+        QVERIFY(run && run->isEnabled());
+        QSignalSpy done(&ui.execution, &ExecutionService::finished);
+        QTest::mouseClick(run, Qt::LeftButton);
+        QTRY_COMPARE_WITH_TIMEOUT(done.size(), 1, 60000);
+        const auto sequential = qvariant_cast<RunResult>(done.takeFirst().first());
+        QCOMPARE(sequential.status, ExecutionState::Completed);
+
+        auto *selector = ui.window.findChild<QComboBox *>("implementationSelector");
+        QVERIFY(selector);
+        QTest::keyClick(selector, Qt::Key_End);
+        QCOMPARE(selector->currentData().toInt(), static_cast<int>(Technology::CudaTranslator));
+        auto *toggle = ui.window.findChild<QCheckBox *>("overrideCudaLaunch");
+        QVERIFY(toggle && toggle->isVisible());
+        toggle->setChecked(true);
+        auto *block = ui.window.findChild<QLineEdit *>("cudaBlockX");
+        QVERIFY(block && block->isEnabled());
+        block->setText("3");
+        QVERIFY(run->isEnabled());
+        QTest::mouseClick(run, Qt::LeftButton);
+        QTRY_COMPARE_WITH_TIMEOUT(done.size(), 1, 60000);
+        const auto result = qvariant_cast<RunResult>(done.takeFirst().first());
+        QVERIFY2(result.status == ExecutionState::Completed, qPrintable(result.buildOutput));
+        QCOMPARE(result.technology, Technology::CudaTranslator);
+        QCOMPARE(result.implementationId, cudaId);
+        QCOMPARE(result.standardOutput, sequential.standardOutput);
+        QVERIFY(result.standardOutput.contains("5 7 9"));
+        QVERIFY(result.representativeTimeMs);
+        QVERIFY(result.configuration.cudaLaunch);
+        QCOMPARE(result.configuration.cudaLaunch->block[0], 3);
+        QVERIFY(result.buildOutput.contains(QStringLiteral("Трансляция CUDA для выполнения на CPU")));
+        QVERIFY(result.compilerFlags.contains("-std=c++17"));
+        QVERIFY(!result.compilerFlags.contains("-std=c++20"));
+
+        const QDir snapshot(result.sourceDirectory);
+        QFile generated(snapshot.filePath("kernels/parallellab-generated.cpp"));
+        QVERIFY(generated.open(QIODevice::ReadOnly));
+        QVERIFY(generated.readAll().contains("launchKernel(add, dim3(1, 1, 1), dim3(3, 1, 1)"));
+        QVERIFY(snapshot.exists("kernels/parallellab_cuda_cpu.h"));
+        QVERIFY(!root.exists("kernels/parallellab-generated.cpp"));
+        QFile input(root.filePath(kernelPath));
+        QVERIFY(input.open(QIODevice::ReadOnly));
+        QCOMPARE(input.readAll(), original);
+        const auto history = ui.history.list(result.experimentId);
+        QCOMPARE(history.size(), 2);
+        QCOMPARE(history.first().id, result.id);
+        QCOMPARE(history.first().technology, Technology::CudaTranslator);
+        QCOMPARE(history.first().snapshot.toolVersions.value("cudaCpu").toString(),
+                 compiler_.cudaCpu.version);
+        QVERIFY(history.first().configuration.cudaLaunch);
+        QCOMPARE(history.first().configuration.cudaLaunch->block[0], 3);
     }
     void cudaLaunchDimensionsValidateAndReachTranslator() {
         const QDir root(fixture_->temp.path());

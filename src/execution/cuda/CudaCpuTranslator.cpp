@@ -1,5 +1,9 @@
 #include "CudaCpuTranslator.h"
+#include <QDir>
+#include <QFile>
+#include <QFileInfo>
 #include <QRegularExpression>
+#include <QSaveFile>
 #include <QSet>
 
 namespace pl {
@@ -104,6 +108,29 @@ bool isIdentifier(QChar character) {
 
 QString CudaCpuTranslator::version() const {
     return QStringLiteral("1.0");
+}
+bool writeCudaTranslation(const QString &directory, const QString &filename, const QString &source,
+                          QString &error) {
+    const QDir output(directory);
+    const auto generated = output.filePath(filename);
+    const auto runtime = output.filePath("parallellab_cuda_cpu.h");
+    if (QFileInfo::exists(generated) || QFileInfo::exists(runtime)) {
+        error = QStringLiteral("Путь сгенерированного файла уже занят исходником.");
+        return false;
+    }
+    QFile header(":/cuda-cpu/parallellab_cuda_cpu.h");
+    if (!header.open(QIODevice::ReadOnly)) {
+        error = QStringLiteral("Заголовок CPU-транслятора недоступен.");
+        return false;
+    }
+    const auto write = [&error](const QString &path, const QByteArray &bytes) {
+        QSaveFile file(path);
+        if (file.open(QIODevice::WriteOnly) && file.write(bytes) == bytes.size() && file.commit())
+            return true;
+        error = QStringLiteral("Не удалось сохранить C++17: %1").arg(file.errorString());
+        return false;
+    };
+    return write(generated, source.toUtf8()) && write(runtime, header.readAll());
 }
 
 CudaTranslation CudaCpuTranslator::translate(const QString &input,

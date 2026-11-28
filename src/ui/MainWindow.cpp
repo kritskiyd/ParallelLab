@@ -355,6 +355,20 @@ QWidget *MainWindow::makeResults() {
             lines.append(QStringLiteral("Потоки OpenMP: %1").arg(*r.configuration.openMpThreads));
         if (r.configuration.mpiProcesses)
             lines.append(QStringLiteral("Процессы MPI: %1").arg(*r.configuration.mpiProcesses));
+        if (r.technology == Technology::CudaTranslator) {
+            lines.append(QStringLiteral("Среда выполнения кода CUDA: CPU"));
+            if (r.configuration.cudaLaunch) {
+                const auto formatDimensions = [](const std::array<int, 3> &axis) {
+                    return QStringLiteral("%1 × %2 × %3").arg(axis[0]).arg(axis[1]).arg(axis[2]);
+                };
+                lines.append(QStringLiteral("Виртуальный Grid: ") +
+                             formatDimensions(r.configuration.cudaLaunch->grid));
+                lines.append(QStringLiteral("Виртуальный Block: ") +
+                             formatDimensions(r.configuration.cudaLaunch->block));
+            } else {
+                lines.append(QStringLiteral("Виртуальные Grid и Block заданы в исходнике."));
+            }
+        }
         const auto savedVersion = [&](const char *key, const QString &legacy = {}) {
             const auto value = r.snapshot.toolVersions.value(QLatin1String(key)).toString(legacy);
             return value.isEmpty() ? QStringLiteral("Неизвестно") : value;
@@ -372,6 +386,8 @@ QWidget *MainWindow::makeResults() {
             lines.append(QStringLiteral("Версия OpenMP: ") + savedVersion("openMp"));
         if (r.technology == Technology::MPI)
             lines.append(QStringLiteral("Версия MPI Runtime: ") + savedVersion("mpiRuntime"));
+        if (r.technology == Technology::CudaTranslator)
+            lines.append(QStringLiteral("Версия CPU-транслятора: ") + savedVersion("cudaCpu"));
         lines.append(QStringLiteral("\nСохранённые характеристики системы"));
         lines.append(QStringLiteral("Снимок от: ") +
                      (r.snapshot.capturedAt.isValid()

@@ -22,4 +22,6 @@ class CudaCpuTranslator final : public ICudaTranslator {
     CudaTranslation translate(const QString &source,
                               const std::optional<CudaLaunchDimensions> &launch = {}) const override;
 };
+bool writeCudaTranslation(const QString &directory, const QString &filename, const QString &source,
+                          QString &error);
 } // namespace pl

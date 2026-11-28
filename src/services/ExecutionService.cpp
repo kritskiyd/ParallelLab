@@ -96,6 +96,8 @@ bool ExecutionService::start(const Experiment &e, const RunConfiguration &c,
         result_.snapshot.toolVersions["openMp"] = toolchain.openMp.version;
     if (selected->technology == Technology::MPI && !toolchain.mpi.version.isEmpty())
         result_.snapshot.toolVersions["mpiRuntime"] = toolchain.mpi.version;
+    if (selected->technology == Technology::CudaTranslator && !toolchain.cudaCpu.version.isEmpty())
+        result_.snapshot.toolVersions["cudaCpu"] = toolchain.cudaCpu.version;
     result_.createdAt = QDateTime::currentDateTimeUtc();
     result_.compilerVersion = toolchain.compilerVersion;
     result_.compilerFlags = backend->compilerFlags();
@@ -108,7 +110,6 @@ bool ExecutionService::start(const Experiment &e, const RunConfiguration &c,
     if (!QDir().mkpath(workingDirectory_))
         return fail(QStringLiteral("Не удалось создать каталог запуска."));
     QCryptographicHash hash(QCryptographicHash::Sha256);
-    QStringList sources;
     for (const auto &relative : selected->sourceFiles) {
         const QString path = ExperimentService::checkedSourcePath(e, relative);
         QFile f(path);
@@ -130,14 +131,14 @@ bool ExecutionService::start(const Experiment &e, const RunConfiguration &c,
         hash.addData(QByteArray::number(data.size()));
         hash.addData(QByteArray(1, '\0'));
         hash.addData(data);
-        const QString suffix = QFileInfo(relative).suffix().toLower();
-        if (suffix == "cpp" || suffix == "cc" || suffix == "cxx")
-            sources.append(relative);
     }
-    if (sources.isEmpty())
+    const auto build = backend->prepareBuild(workingDirectory_, selected->sourceFiles, result_.configuration);
+    if (!build.error.isEmpty())
+        return fail(build.error);
+    if (build.files.isEmpty())
         return fail(QStringLiteral("Нет файлов C++ для компиляции."));
     result_.sourceHash = QString::fromLatin1(hash.result().toHex());
-    const auto command = backend->compileCommand(toolchain, sources, workingDirectory_);
+    const auto command = backend->compileCommand(toolchain, build.files, workingDirectory_);
     result_.compilerName = command.program;
     QStringList invocation{command.program};
     invocation.append(command.arguments);
@@ -145,13 +146,15 @@ bool ExecutionService::start(const Experiment &e, const RunConfiguration &c,
         QStringLiteral("Команда сборки (программа и аргументы)\n") +
         QString::fromUtf8(
             QJsonDocument(QJsonArray::fromStringList(invocation)).toJson(QJsonDocument::Compact)) +
-        '\n';
+        '\n' + build.log;
     removeIncompleteSnapshot.dismiss();
     qCInfo(executionLog) << "Starting run" << result_.id << "with" << c.repetitions << "repetitions";
     repetition_ = 0;
     activeBackend_ = backend;
     activeToolchain_ = toolchain;
     setState(ExecutionState::Compiling);
+    if (!build.log.isEmpty())
+        emit output(build.log, 2);
     emit output(QStringLiteral("Начало компиляции\n"), 2);
     launch(command, 30000);
     return true;

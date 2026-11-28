@@ -5,7 +5,6 @@
 #include <QCryptographicHash>
 #include <QDialog>
 #include <QDialogButtonBox>
-#include <QFile>
 #include <QFileInfo>
 #include <QFormLayout>
 #include <QFutureWatcher>
@@ -16,7 +15,6 @@
 #include <QMessageBox>
 #include <QProcess>
 #include <QPushButton>
-#include <QSaveFile>
 #include <QShortcut>
 #include <QSpinBox>
 #include <QSplitter>
@@ -528,15 +526,9 @@ void WorkspaceWidget::previewCudaTranslation() {
                     return;
                 }
                 const auto path = directory->filePath("generated.cpp");
-                QSaveFile generated(path);
-                const auto bytes = result.source.toUtf8();
-                QFile header(":/cuda-cpu/parallellab_cuda_cpu.h");
-                const auto headerBytes = header.open(QIODevice::ReadOnly) ? header.readAll() : QByteArray{};
-                QSaveFile runtime(directory->filePath("parallellab_cuda_cpu.h"));
-                if (!generated.open(QIODevice::WriteOnly) || generated.write(bytes) != bytes.size() ||
-                    !generated.commit() || headerBytes.isEmpty() || !runtime.open(QIODevice::WriteOnly) ||
-                    runtime.write(headerBytes) != headerBytes.size() || !runtime.commit()) {
-                    showError(QStringLiteral("Не удалось записать сгенерированный файл C++17."));
+                QString error;
+                if (!writeCudaTranslation(directory->path(), "generated.cpp", result.source, error)) {
+                    showError(error);
                     return;
                 }
                 auto *dialog = new QDialog(this);
@@ -677,6 +669,8 @@ void WorkspaceWidget::showResult(const RunResult &result) {
     QString text = stateName(result.status) + QStringLiteral("\nКод завершения: %1\n").arg(result.exitCode);
     text += result.savedInHistory ? QStringLiteral("Запись добавлена в историю.\n")
                                   : QStringLiteral("Результат не записан в историю.\n");
+    if (result.technology == Technology::CudaTranslator)
+        text += QStringLiteral("Среда выполнения: CPU через CUDA-транслятор.\n");
     if (result.representativeTimeMs)
         text += QStringLiteral("Wall-clock process time (медиана): %1 мс\n")
                     .arg(*result.representativeTimeMs, 0, 'f', 3);
