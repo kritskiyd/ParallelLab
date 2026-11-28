@@ -895,6 +895,89 @@ class ParallelLabTests : public QObject {
                  compiler_.cudaCpu.version);
         QVERIFY(history.first().configuration.cudaLaunch);
         QCOMPARE(history.first().configuration.cudaLaunch->block[0], 3);
+
+        ui.window.setPage(3);
+        auto *table = ui.window.findChild<QTableWidget *>("resultsTable");
+        QVERIFY(table && table->rowCount() == 2);
+        table->selectRow(0);
+        const auto *details = ui.window.findChild<QPlainTextEdit *>("resultDetails");
+        QVERIFY(details);
+        const auto text = details->toPlainText();
+        QVERIFY(text.contains(QStringLiteral("Технология: CUDA-транслятор / CPU")));
+        QVERIFY(text.contains(QStringLiteral("Среда выполнения кода CUDA: CPU")));
+        QVERIFY(text.contains(QStringLiteral("Виртуальный Grid: 1 × 1 × 1")));
+        QVERIFY(text.contains(QStringLiteral("Виртуальный Block: 3 × 1 × 1")));
+        QVERIFY(text.contains("wall-clock process time"));
+        QVERIFY(!text.contains(QStringLiteral("производительность GPU"), Qt::CaseInsensitive));
+    }
+    void cudaPipelineStopsAtFailedStage_data() {
+        QTest::addColumn<QString>("code");
+        QTest::addColumn<int>("stage");
+        QTest::newRow("translation") << QString("__global__ void k() { __syncthreads(); }\n") << 0;
+        QTest::newRow("compilation") << QString("__global__ void k() { missing_symbol(); }\n"
+                                                "int main() { k<<<1, 1>>>(); }\n")
+                                     << 1;
+        QTest::newRow("execution") << QString("__global__ void k() {}\n"
+                                              "int main() { k<<<1, 1>>>(); return 7; }\n")
+                                   << 2;
+    }
+    void cudaPipelineStopsAtFailedStage() {
+        QFETCH(QString, code);
+        QFETCH(int, stage);
+        if (!compiler_.available)
+            QSKIP("GCC unavailable");
+        QVERIFY2(compiler_.cudaCpu.available, qPrintable(compiler_.cudaCpu.diagnostic));
+        const QDir root(fixture_->temp.path());
+        QVERIFY(writeBytes(root.filePath("kernel.cu"), code.toUtf8()));
+        auto manifest = candidateManifest();
+        manifest["formatVersion"] = 2;
+        manifest["implementations"] = QJsonArray{
+            QJsonObject{{"id", newId()}, {"technology", 3}, {"sourceFiles", QJsonArray{"kernel.cu"}}}};
+        const auto path = root.filePath("experiment.json");
+        QVERIFY(writeBytes(path, QJsonDocument(manifest).toJson()));
+        QVERIFY2(fixture_->service->open(path, &fixture_->error), qPrintable(fixture_->error));
+
+        const auto runs = root.filePath("runs");
+        ExecutionService execution(fixture_->runs, runs, std::make_unique<CudaCpuBackend>());
+        RunHistoryService history(fixture_->runs);
+        QSignalSpy states(&execution, &ExecutionService::stateChanged);
+        QSignalSpy done(&execution, &ExecutionService::finished);
+        RunConfiguration configuration;
+        configuration.repetitions = 2;
+        const bool started =
+            execution.start(*fixture_->service->current(), configuration, compiler_, &fixture_->error);
+        if (stage == 0) {
+            QVERIFY(!started);
+            QVERIFY(fixture_->error.contains("__syncthreads"));
+            QVERIFY(states.isEmpty());
+            QVERIFY(done.isEmpty());
+            QCOMPARE(history.count(), 0);
+            QVERIFY(QDir(runs).entryList(QDir::Dirs | QDir::NoDotAndDotDot).isEmpty());
+            return;
+        }
+        QVERIFY2(started, qPrintable(fixture_->error));
+        QTRY_COMPARE_WITH_TIMEOUT(done.size(), 1, 60000);
+        const auto result = qvariant_cast<RunResult>(done.first().first());
+        QCOMPARE(result.status, ExecutionState::Failed);
+        QCOMPARE(result.technology, Technology::CudaTranslator);
+        QVERIFY(!result.representativeTimeMs);
+        QCOMPARE(history.count(), 1);
+        QCOMPARE(qvariant_cast<ExecutionState>(states.first().first()), ExecutionState::Compiling);
+        QCOMPARE(qvariant_cast<ExecutionState>(states.last().first()), ExecutionState::Failed);
+        if (stage == 1) {
+            QCOMPARE(states.size(), 2);
+            QVERIFY(result.buildOutput.contains("missing_symbol"));
+            QVERIFY(result.samples.isEmpty());
+            QVERIFY(!QDir(result.sourceDirectory).exists(SequentialBackend::executableName()));
+        } else {
+            QCOMPARE(states.size(), 3);
+            QCOMPARE(qvariant_cast<ExecutionState>(states.at(1).first()), ExecutionState::Running);
+            QCOMPARE(result.exitCode, 7);
+            QCOMPARE(result.samples.size(), 1);
+            QCOMPARE(result.samples.first().status, ExecutionState::Failed);
+            QVERIFY(!result.samples.first().executionTimeMs);
+            QVERIFY(result.samples.first().processElapsedMs);
+        }
     }
     void cudaLaunchDimensionsValidateAndReachTranslator() {
         const QDir root(fixture_->temp.path());
