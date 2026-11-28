@@ -4,5 +4,9 @@
         <file alias="openmp_matrix.cpp">fixtures/openmp_matrix.cpp</file>
         <file alias="mpi_matrix.cpp">fixtures/mpi_matrix.cpp</file>
         <file alias="cuda_vector_add.cu">fixtures/cuda_vector_add.cu</file>
+        <file alias="acceptance_matrix.h">fixtures/acceptance_matrix.h</file>
+        <file alias="acceptance_openmp.cpp">fixtures/acceptance_openmp.cpp</file>
+        <file alias="acceptance_mpi.cpp">fixtures/acceptance_mpi.cpp</file>
+        <file alias="acceptance_cuda.cu">fixtures/acceptance_cuda.cu</file>
     </qresource>
 </RCC>

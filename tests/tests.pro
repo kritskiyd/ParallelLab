@@ -10,5 +10,6 @@ RCC_DIR = $$OUT_PWD/.rcc
 DESTDIR = $$OUT_PWD/bin
 include($$PWD/../src/core.pri)
 include($$PWD/../src/ui/ui.pri)
-SOURCES += $$PWD/tst_ParallelLab.cpp
+SOURCES += $$PWD/tst_ParallelLab.cpp $$PWD/../src/app/Application.cpp
+HEADERS += $$PWD/../src/app/Application.h
 RESOURCES += $$PWD/../resources/resources.qrc $$PWD/fixtures.qrc

@@ -213,6 +213,27 @@ SQLite v1 обновляется при открытии базы. Миграц�
 
 График времени по N допускает изменение размера при остальных совпадающих условиях. Для графика по параллелизму требуется одинаковый N. Число точек показывает, сколько выбранных записей дали применимое значение. Ошибка, отсутствующая база, нулевое время и неприменимость p исключают соответствующие точки.
 
+## Итоговая проверка первого выпуска (Issue #83)
+
+Сценарий `mvpAcceptsMatrixWorkflowAcrossAllBackends` запускает обычную конфигурацию `Application` с отдельным каталогом данных. Он открывает эксперимент v2 через диалог Qt в тестовом режиме, сохраняет правку, выбирает MPI, задаёт N и число повторов и запускает серию с четырьмя реализациями. Все реализации вычисляют произведение одинаковых матриц, проверяют каждый элемент и печатают контрольную сумму. После повторного запуска приложения проверяются история, сохранённый исходник, общая база сравнения и точки графика.
+
+| Истории | Свидетельство в Qt Test |
+| --- | --- |
+| #11, #12, #13 | `createExperiment`, `createCloseReopenExperiment`, `selectExperimentFile`, `workspaceNavigationKeepsExperiment` |
+| #14, #15, #16, #17 | `workspaceSavesSeveralFiles`, `workspaceSwitchesImplementations`, `cudaPreviewBindsToSourceRevisionAndDropsFailures`, `sequentialBaseline` |
+| #18, #19, #20 | `openMpRunsSelectedMatrixWithConfiguredThreads`, `cudaCpuTranslatesAndBuildsAuthorsExample`, `mpiExecutesSelectedImplementation` |
+| #21, #22, #23 | `invalidWorkspaceRunParameters`, `workspaceKeepsParallelismSeparate`, `cudaLaunchDimensionsValidateAndReachTranslator` |
+| #24, #25, #26 | `environmentProbesReportPathsAndVersions`, `cudaCpuEnvironmentUpdatesAfterFailedCheck`, `compilationTracePreservesArguments` |
+| #27, #28, #29 | `consoleShowsOutputBeforeProcessFinishes`, `stopButtonTerminatesDescendant`, `cudaRunFromWorkspaceMatchesSequentialResult` |
+| #30, #31, #32 | `seriesDialogShowsReadOnlyPlanBeforeStarting`, `seriesSweepAppliesOnlySupportedParametersAndPreservesOrder`, `seriesShowsIndividualRepetitionsAfterPartialFailure` |
+| #33, #34, #35 | `historyFollowsExperimentAndShowsSeriesModeAndMissingTime`, `resultDetailsUseStoredMeasurementsAndReportDamage`, `failedResultWritePreservesPreviousRun` |
+| #36, #37, #38, #39 | `comparisonUsesSavedConditionsAndWarnsAboutUnsupportedMeasurements`, `speedupRequiresExplicitComparableSequentialBaseline`, `efficiencyUsesRecordedWorkersOnlyForOpenMpAndMpi`, `chartAndTableAgreeForKnownAnalysisValues` |
+| #40, #41 | `systemPageShowsInventoryWithoutAssumingNvidia`, `runsKeepIndependentSystemSnapshots` |
+| #74, #75, #76, #77 | `workspaceClosesEditedTab`, `changedSourceCannotRunPreviousBinary`, `openMpFailureAndStop`, `stopEndsBothMpiRanks` |
+| #78, #79, #80, #81, #82 | `cudaCpuRejectsUnsupportedCode`, `cudaPipelineStopsAtFailedStage`, `seriesStopsOnStorageErrorAndKeepsCompletedRuns`, `reopensExperimentAndHistoricalCodeAfterRestart`, `chartAndTableAgreeForKnownAnalysisValues` |
+
+На машине без MPI сквозной сценарий пропускается. Для проверки выпуска требуются MPI Runtime и инструменты сборки. Сведения о Windows и Linux записываются в [журнале разработки](Development-Progress.md). Приёмка нативного интерфейса и подтверждение результата ответственным за продукт фиксируются перед подготовкой кандидата выпуска. [Исходник проверок](../tests/tst_ParallelLab.cpp)
+
 ## Типичные проблемы
 
 - «qmake не найден»: добавить bin выбранного Qt kit в PATH или открыть его терминал.
