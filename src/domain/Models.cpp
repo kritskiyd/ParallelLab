@@ -21,6 +21,18 @@ QString technologyName(Technology t) {
     }
     return {};
 }
+QString computeModeName(Technology technology) {
+    switch (technology) {
+    case Technology::Sequential:
+    case Technology::OpenMP:
+    case Technology::MPI:
+    case Technology::CudaTranslator:
+        return QStringLiteral("CPU");
+    case Technology::CudaNative:
+        return QStringLiteral("GPU");
+    }
+    return QStringLiteral("Неизвестно");
+}
 QString stateName(ExecutionState s) {
     switch (s) {
     case ExecutionState::Idle:

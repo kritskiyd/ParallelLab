@@ -227,7 +227,6 @@ MainWindow::MainWindow(ExperimentService &experiments, EnvironmentService &envir
     });
     connect(&execution_, &ExecutionService::finished, this, [this](const RunResult &r) {
         workspace_->showResult(r);
-        refreshResults();
         refresh();
     });
     connect(&execution_, &ExecutionService::storageError, this, [this](const QString &message) {
@@ -277,7 +276,10 @@ QWidget *MainWindow::makeDashboard() {
     recentRuns_ = table({QStringLiteral("Эксперимент"), QStringLiteral("Статус"), QStringLiteral("Время, мс"),
                          QStringLiteral("Дата")});
     layout->addWidget(recentRuns_, 1);
-    connect(recentRuns_, &QTableWidget::cellDoubleClicked, this, [this](int, int) { setPage(3); });
+    connect(recentRuns_, &QTableWidget::cellDoubleClicked, this, [this](int row, int) {
+        setPage(3);
+        results_->selectRow(row);
+    });
     return page;
 }
 QWidget *MainWindow::makeExperiments() {
@@ -309,21 +311,28 @@ QWidget *MainWindow::makeResults() {
     auto *page = new QWidget;
     auto *layout = pageLayout(page);
     layout->addWidget(heading(QStringLiteral("Результаты")));
+    historyScope_ = new QLabel;
+    historyScope_->setObjectName("historyScope");
+    historyScope_->setTextFormat(Qt::PlainText);
+    historyScope_->setWordWrap(true);
+    layout->addWidget(historyScope_);
     historyError_ = new QLabel;
     historyError_->setObjectName("errorLabel");
     historyError_->setTextFormat(Qt::PlainText);
     historyError_->setWordWrap(true);
     historyError_->hide();
     layout->addWidget(historyError_);
+    historyEmpty_ = new QLabel(QStringLiteral("Сохранённых запусков пока нет."));
+    historyEmpty_->setObjectName("historyEmpty");
+    layout->addWidget(historyEmpty_);
     auto *splitter = new QSplitter(Qt::Vertical);
     results_ = table({QStringLiteral("Дата"), QStringLiteral("Эксперимент"), QStringLiteral("Технология"),
                       QStringLiteral("Статус"), QStringLiteral("Медиана, мс"), QStringLiteral("Повторы"),
-                      QStringLiteral("Код")});
+                      QStringLiteral("Код"), QStringLiteral("Режим"), QStringLiteral("Серия")});
     results_->setObjectName("resultsTable");
     resultDetails_ = new QPlainTextEdit;
     resultDetails_->setObjectName("resultDetails");
     resultDetails_->setReadOnly(true);
-    resultDetails_->setPlaceholderText(QStringLiteral("Сохранённых запусков пока нет."));
     samplesTable_ =
         table({QStringLiteral("Повтор"), QStringLiteral("Статус"), QStringLiteral("Код выхода"),
                QStringLiteral("Время измерения, мс"), QStringLiteral("Длительность процесса, мс")});
@@ -344,11 +353,12 @@ QWidget *MainWindow::makeResults() {
             return;
         }
         const auto &r = shownResults_[row];
+        const auto median = r.representativeTimeMs ? timeText(r) + QStringLiteral(" мс") : timeText(r);
         QStringList lines{
             r.experimentName + " | " + stateName(r.status),
             QStringLiteral("Технология: ") + technologyName(r.technology),
             QStringLiteral("Проверка результата: ") + verificationText(r),
-            QStringLiteral("Медиана времени процесса: %1 мс").arg(timeText(r)),
+            QStringLiteral("Медиана времени процесса: %1").arg(median),
             QStringLiteral("Метрика: wall-clock process time; включает запуск и завершение процесса."),
             QStringLiteral("\nПараметры запуска"),
             QStringLiteral("Размер матрицы N: %1").arg(r.configuration.size),
@@ -391,6 +401,8 @@ QWidget *MainWindow::makeResults() {
             lines.append(QStringLiteral("Версия MPI Runtime: ") + savedVersion("mpiRuntime"));
         if (r.technology == Technology::CudaTranslator)
             lines.append(QStringLiteral("Версия CPU-транслятора: ") + savedVersion("cudaCpu"));
+        if (!r.seriesId.isEmpty())
+            lines.append(QStringLiteral("Идентификатор серии: ") + r.seriesId);
         lines.append(QStringLiteral("\nСохранённые характеристики системы"));
         lines.append(QStringLiteral("Снимок от: ") +
                      (r.snapshot.capturedAt.isValid()
@@ -572,21 +584,36 @@ void MainWindow::refreshEnvironment() {
 }
 void MainWindow::refreshResults() {
     QString error;
-    shownResults_ = history_.list({}, &error);
+    const auto currentRow = results_->currentRow();
+    const auto previousId =
+        currentRow >= 0 && currentRow < shownResults_.size() ? shownResults_.at(currentRow).id : QString{};
+    const auto &experiment = experiments_.current();
+    shownResults_ = history_.list(experiment ? experiment->id : QString{}, &error);
+    historyScope_->setText(experiment ? QStringLiteral("Эксперимент «%1»").arg(experiment->name)
+                                      : QStringLiteral("Все эксперименты"));
     historyError_->setText(error);
     historyError_->setVisible(!error.isEmpty());
+    historyEmpty_->setVisible(error.isEmpty() && shownResults_.isEmpty());
     if (!error.isEmpty())
         statusBar()->showMessage(error);
     results_->setRowCount(shownResults_.size());
+    results_->setColumnHidden(1, experiment.has_value());
+    int nextRow = 0;
     for (int row = 0; row < shownResults_.size(); ++row) {
         const auto &r = shownResults_[row];
-        cell(results_, row, 0, r.createdAt.toLocalTime().toString("dd.MM HH:mm:ss"));
+        if (r.id == previousId)
+            nextRow = row;
+        cell(results_, row, 0, r.createdAt.toLocalTime().toString("dd.MM.yyyy HH:mm:ss"));
         cell(results_, row, 1, r.experimentName);
         cell(results_, row, 2, technologyName(r.technology));
         cell(results_, row, 3, stateName(r.status));
         cell(results_, row, 4, timeText(r));
         cell(results_, row, 5, QString::number(r.samples.size()));
         cell(results_, row, 6, QString::number(r.exitCode));
+        cell(results_, row, 7, computeModeName(r.technology));
+        cell(results_, row, 8, r.seriesId.isEmpty() ? QStringLiteral("—") : r.seriesId.left(8));
+        if (!r.seriesId.isEmpty())
+            results_->item(row, 8)->setToolTip(r.seriesId);
     }
     recentRuns_->setRowCount(qMin(5, shownResults_.size()));
     for (int row = 0; row < recentRuns_->rowCount(); ++row) {
@@ -598,8 +625,8 @@ void MainWindow::refreshResults() {
     }
     if (!shownResults_.isEmpty()) {
         results_->clearSelection();
-        results_->setCurrentCell(0, 0);
-        results_->selectRow(0);
+        results_->setCurrentCell(nextRow, 0);
+        results_->selectRow(nextRow);
     } else {
         resultDetails_->clear();
         samplesTable_->setRowCount(0);

@@ -1759,6 +1759,64 @@ int main() {
         QVERIFY(original.open(QIODevice::ReadOnly));
         QCOMPARE(QString::fromUtf8(original.readAll()), originalCode);
     }
+    void historyFollowsExperimentAndShowsSeriesModeAndMissingTime() {
+        if (!compiler_.available)
+            QSKIP("GCC unavailable");
+        QVERIFY2(fixture_->create(), qPrintable(fixture_->error));
+        QVERIFY(fixture_->code("int main() { return 7; }\n"));
+        const auto first = *fixture_->service->current();
+        ExperimentWindow ui(*fixture_);
+        ui.window.show();
+        ui.window.setPage(3);
+        auto *table = ui.window.findChild<QTableWidget *>("resultsTable");
+        auto *scope = ui.window.findChild<QLabel *>("historyScope");
+        auto *empty = ui.window.findChild<QLabel *>("historyEmpty");
+        auto *details = ui.window.findChild<QPlainTextEdit *>("resultDetails");
+        QVERIFY(table && scope && empty && details);
+        QCOMPARE(table->rowCount(), 0);
+        QVERIFY(empty->isVisible());
+        QVERIFY(scope->text().contains(first.name));
+
+        RunSeriesService series(ui.execution);
+        const QVector<SeriesStep> plan{{first.implementations.first().id, {}}};
+        QVERIFY2(series.start(first, plan, compiler_, &fixture_->error), qPrintable(fixture_->error));
+        QTRY_VERIFY_WITH_TIMEOUT(!series.busy(), 15000);
+        QCOMPARE(series.state(), SeriesState::Failed);
+        QCOMPARE(table->rowCount(), 1);
+        QVERIFY(!empty->isVisible());
+        const auto failed = ui.history.list(first.id).first();
+        QVERIFY(!failed.seriesId.isEmpty());
+        QCOMPARE(table->item(0, 2)->text(), technologyName(Technology::Sequential));
+        QCOMPARE(table->item(0, 3)->text(), stateName(ExecutionState::Failed));
+        QCOMPARE(table->item(0, 4)->text(), QStringLiteral("Нет измерения"));
+        QCOMPARE(table->item(0, 7)->text(), QString("CPU"));
+        QCOMPARE(table->item(0, 8)->toolTip(), failed.seriesId);
+        QVERIFY(details->toPlainText().contains(failed.seriesId));
+
+        QVERIFY2(fixture_->service->create(QStringLiteral("Новый опыт"), "", fixture_->temp.path(),
+                                           &fixture_->error),
+                 qPrintable(fixture_->error));
+        QCOMPARE(table->rowCount(), 0);
+        QVERIFY(empty->isVisible());
+        QVERIFY(scope->text().contains(QStringLiteral("Новый опыт")));
+        QVERIFY(fixture_->code("int main() { return 0; }\n"));
+        QVERIFY2(ui.execution.start(*fixture_->service->current(), {}, compiler_, &fixture_->error),
+                 qPrintable(fixture_->error));
+        QTRY_VERIFY_WITH_TIMEOUT(!ui.execution.busy(), 15000);
+        QCOMPARE(table->rowCount(), 1);
+        QCOMPARE(table->item(0, 3)->text(), stateName(ExecutionState::Completed));
+        QCOMPARE(table->item(0, 8)->text(), QStringLiteral("—"));
+        QVERIFY(!details->toPlainText().contains(failed.seriesId));
+
+        fixture_->service->closeCurrent();
+        QCOMPARE(table->rowCount(), 2);
+        QVERIFY2(fixture_->service->open(QDir(first.directory).filePath("experiment.json"), &fixture_->error),
+                 qPrintable(fixture_->error));
+        QCOMPARE(table->rowCount(), 1);
+        QCOMPARE(table->item(0, 8)->toolTip(), failed.seriesId);
+        QVERIFY(details->toPlainText().contains(failed.seriesId));
+        QCOMPARE(ui.history.count(), 2);
+    }
     void resultDetailsUseStoredMeasurementsAndReportDamage() {
         if (!compiler_.available)
             QSKIP("GCC unavailable");

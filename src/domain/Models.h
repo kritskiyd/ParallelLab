@@ -12,6 +12,7 @@ enum class Technology { Sequential, OpenMP, MPI, CudaTranslator, CudaNative };
 enum class ExecutionEnvironment { Native, Docker };
 enum class ExecutionState { Idle, Compiling, Running, Completed, Failed, Cancelled, TimedOut };
 QString technologyName(Technology technology);
+QString computeModeName(Technology technology);
 QString executionEnvironmentName(ExecutionEnvironment environment);
 QString stateName(ExecutionState state);
 QString newId();
