@@ -14,8 +14,11 @@ class ExecutionService : public QObject {
                      std::unique_ptr<IExecutionBackend> backend, QObject *parent = nullptr);
     void addBackend(std::unique_ptr<IExecutionBackend> backend);
     bool canExecute(Technology technology, const ToolchainConfiguration &toolchain) const;
+    QString validate(const Experiment &experiment, const RunConfiguration &configuration,
+                     const ToolchainConfiguration &toolchain, const QString &implementationId) const;
     bool start(const Experiment &experiment, const RunConfiguration &configuration,
-               const ToolchainConfiguration &toolchain, QString *error, const QString &implementationId = {});
+               const ToolchainConfiguration &toolchain, QString *error, const QString &implementationId = {},
+               const QString &seriesId = {});
     bool busy() const { return state_ == ExecutionState::Compiling || state_ == ExecutionState::Running; }
     ExecutionState state() const { return state_; }
     void cancel();

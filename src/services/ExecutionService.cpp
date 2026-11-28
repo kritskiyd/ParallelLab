@@ -15,7 +15,15 @@ namespace pl {
 Q_LOGGING_CATEGORY(executionLog, "parallellab.execution")
 namespace {
 constexpr qint64 sourceLimit = 4 * 1024 * 1024;
+const Implementation *findImplementation(const Experiment &experiment, const QString &id) {
+    if (id.isEmpty())
+        return experiment.implementations.isEmpty() ? nullptr : &experiment.implementations.first();
+    const auto match =
+        std::find_if(experiment.implementations.cbegin(), experiment.implementations.cend(),
+                     [&](const Implementation &implementation) { return implementation.id == id; });
+    return match == experiment.implementations.cend() ? nullptr : &*match;
 }
+} // namespace
 ExecutionService::ExecutionService(RunRepository &repository, QString directory,
                                    std::unique_ptr<IExecutionBackend> backend, QObject *parent)
     : QObject(parent), repository_(repository), runDirectory_(std::move(directory)) {
@@ -41,9 +49,33 @@ void ExecutionService::setState(ExecutionState state) {
     qCDebug(executionLog) << "Execution state:" << static_cast<int>(state);
     emit stateChanged(state);
 }
+QString ExecutionService::validate(const Experiment &e, const RunConfiguration &c,
+                                   const ToolchainConfiguration &toolchain,
+                                   const QString &implementationId) const {
+    if (c.environment != ExecutionEnvironment::Native)
+        return QStringLiteral("Выполнение экспериментов в Docker ещё не реализовано. Используйте Native.");
+    if (!toolchain.available)
+        return QStringLiteral("Сначала проверьте компилятор в разделе «Окружение».");
+    if (!c.hasValidSize() || !c.hasValidRepetitions() || c.timeoutMs < 100 || c.timeoutMs > 300000 ||
+        c.arguments.join(' ').size() > 8192)
+        return QStringLiteral("Параметры запуска вне допустимого диапазона.");
+    const auto *selected = findImplementation(e, implementationId);
+    if (!selected)
+        return QStringLiteral("Реализация не поддерживается.");
+    const auto backendEntry = backends_.find(selected->technology);
+    if (backendEntry == backends_.end())
+        return QStringLiteral("Реализация не поддерживается.");
+    if (!backendEntry->second->toolchainAvailable(toolchain))
+        return QStringLiteral("Проверьте окружение для %1.").arg(technologyName(selected->technology));
+    if (!c.hasValidParallelism(selected->technology))
+        return selected->technology == Technology::CudaTranslator
+                   ? QStringLiteral("Проверьте размеры Grid и Block для CPU-режима.")
+                   : QStringLiteral("Число потоков или процессов должно быть положительным целым.");
+    return {};
+}
 bool ExecutionService::start(const Experiment &e, const RunConfiguration &c,
                              const ToolchainConfiguration &toolchain, QString *error,
-                             const QString &implementationId) {
+                             const QString &implementationId, const QString &seriesId) {
     auto fail = [&](const QString &message) {
         if (error)
             *error = message;
@@ -51,36 +83,17 @@ bool ExecutionService::start(const Experiment &e, const RunConfiguration &c,
     };
     if (busy())
         return fail(QStringLiteral("Выполнение уже идёт."));
-    if (c.environment != ExecutionEnvironment::Native)
-        return fail(
-            QStringLiteral("Выполнение экспериментов в Docker ещё не реализовано. Используйте Native."));
-    if (!toolchain.available)
-        return fail(QStringLiteral("Сначала проверьте компилятор в разделе «Окружение»."));
-    if (!c.hasValidSize() || !c.hasValidRepetitions() || c.timeoutMs < 100 || c.timeoutMs > 300000 ||
-        c.arguments.join(' ').size() > 8192)
-        return fail(QStringLiteral("Параметры запуска вне допустимого диапазона."));
-    const auto selected =
-        implementationId.isEmpty()
-            ? e.implementations.cbegin()
-            : std::find_if(e.implementations.cbegin(), e.implementations.cend(),
-                           [&](const Implementation &i) { return i.id == implementationId; });
-    if (selected == e.implementations.cend())
-        return fail(QStringLiteral("Реализация не поддерживается."));
-    const auto backendEntry = backends_.find(selected->technology);
-    if (backendEntry == backends_.end())
-        return fail(QStringLiteral("Реализация не поддерживается."));
-    const auto *backend = backendEntry->second.get();
-    if (!backend->toolchainAvailable(toolchain))
-        return fail(QStringLiteral("Проверьте окружение для %1.").arg(technologyName(selected->technology)));
-    if (!c.hasValidParallelism(selected->technology))
-        return fail(selected->technology == Technology::CudaTranslator
-                        ? QStringLiteral("Проверьте размеры Grid и Block для CPU-режима.")
-                        : QStringLiteral("Число потоков или процессов должно быть положительным целым."));
+    const auto diagnostic = validate(e, c, toolchain, implementationId);
+    if (!diagnostic.isEmpty())
+        return fail(diagnostic);
+    const auto *selected = findImplementation(e, implementationId);
+    const auto *backend = backends_.at(selected->technology).get();
     result_ = {};
     result_.id = newId();
     result_.experimentId = e.id;
     result_.experimentName = e.name;
     result_.implementationId = selected->id;
+    result_.seriesId = seriesId;
     result_.technology = selected->technology;
     result_.configuration = c;
     if (selected->technology != Technology::OpenMP)

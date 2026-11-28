@@ -34,6 +34,7 @@ class WorkspaceWidget : public QWidget {
     void openExperimentRequested();
     void closeExperimentRequested();
     void runRequested();
+    void seriesRequested();
     void stopRequested();
     void dirtyChanged();
 
@@ -77,7 +78,7 @@ class WorkspaceWidget : public QWidget {
     QLabel *title_, *status_, *technologyLabel_, *sizeError_, *repetitionsError_;
     QLabel *openMpThreadsError_, *mpiProcessesError_;
     QLabel *cudaDimensionsError_;
-    QPushButton *run_, *stop_, *cudaPreview_;
+    QPushButton *run_, *stop_, *batch_, *cudaPreview_;
     bool outputTruncated_ = false;
     bool backendAvailable_ = false;
     bool translating_ = false;

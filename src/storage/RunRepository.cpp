@@ -40,11 +40,14 @@ bool RunRepository::save(const RunResult &r, QString *error) {
     if (!q.exec())
         return fail(q.lastError().text());
     q.prepare("INSERT INTO runs VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)");
+    auto configuration = r.configuration.toJson();
+    if (!r.seriesId.isEmpty())
+        configuration["seriesId"] = r.seriesId;
     const QVariantList values{r.id,
                               r.experimentId,
                               r.implementationId,
                               int(r.technology),
-                              json(r.configuration.toJson()),
+                              json(configuration),
                               r.sourceHash,
                               r.sourceDirectory,
                               r.compilerName,
@@ -118,6 +121,7 @@ QVector<RunResult> RunRepository::list(const QString &experimentId, QString *err
             continue;
         }
         const auto c = configuration.object();
+        r.seriesId = c.value("seriesId").toString();
         const auto environmentValue = c.value("executionEnvironment");
         const QString environment =
             environmentValue.isUndefined() ? QStringLiteral("native") : environmentValue.toString();

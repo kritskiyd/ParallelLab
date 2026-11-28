@@ -83,10 +83,10 @@ WorkspaceWidget::WorkspaceWidget(ExperimentService &experiments, QWidget *parent
     closeExperiment->setObjectName("closeExperimentButton");
     connect(closeExperiment, &QPushButton::clicked, this, &WorkspaceWidget::closeExperimentRequested);
     toolbar->addWidget(closeExperiment);
-    auto *batch = new QPushButton(QStringLiteral("Серия"));
-    batch->setEnabled(false);
-    batch->setToolTip(QStringLiteral("Серии конфигураций появятся в следующей итерации."));
-    toolbar->addWidget(batch);
+    batch_ = new QPushButton(QStringLiteral("Серия"));
+    batch_->setObjectName("runSeriesButton");
+    connect(batch_, &QPushButton::clicked, this, &WorkspaceWidget::seriesRequested);
+    toolbar->addWidget(batch_);
     cudaPreview_ = new QPushButton(QStringLiteral("Сгенерировать C++17"));
     cudaPreview_->setObjectName("cudaPreviewButton");
     connect(cudaPreview_, &QPushButton::clicked, this, &WorkspaceWidget::previewCudaTranslation);
@@ -617,6 +617,7 @@ void WorkspaceWidget::updateRunAvailability() {
     cudaDimensionsError_->setVisible(cudaSelected && !validParallelism);
     run_->setEnabled(!busy && backendAvailable_ && selectedImplementation() && parameters.hasValidSize() &&
                      parameters.hasValidRepetitions() && validParallelism);
+    batch_->setEnabled(!busy && !translating_ && experiments_.current().has_value());
 }
 void WorkspaceWidget::appendOutput(const QString &text, int channel) {
     constexpr int visibleLimit = 256 * 1024;

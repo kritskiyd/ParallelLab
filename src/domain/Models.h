@@ -85,6 +85,7 @@ struct RunSample {
 };
 struct RunResult {
     QString id, experimentId, implementationId, experimentName;
+    QString seriesId;
     Technology technology = Technology::Sequential;
     RunConfiguration configuration;
     QString sourceHash, sourceDirectory, compilerName, compilerVersion;

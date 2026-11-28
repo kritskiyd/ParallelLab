@@ -7,9 +7,11 @@
 #include "services/ExecutionService.h"
 #include "services/ExperimentService.h"
 #include "services/RunHistoryService.h"
+#include "services/RunSeriesService.h"
 #include "storage/DatabaseManager.h"
 #include "ui/MainWindow.h"
 #include "ui/experiments/ExperimentDialog.h"
+#include "ui/workspace/RunSeriesDialog.h"
 #include "ui/workspace/WorkspaceWidget.h"
 #include <QCheckBox>
 #include <QComboBox>
@@ -978,6 +980,129 @@ class ParallelLabTests : public QObject {
             QVERIFY(!result.samples.first().executionTimeMs);
             QVERIFY(result.samples.first().processElapsedMs);
         }
+    }
+    void seriesKeepsReviewedPlanAndContinuesAfterExecutionError() {
+        if (!compiler_.available)
+            QSKIP("GCC unavailable");
+        QVERIFY2(fixture_->create(), qPrintable(fixture_->error));
+        QVERIFY(fixture_->code("#include <cstring>\n"
+                               "int main(int argc, char **argv) {\n"
+                               "    return argc > 1 && std::strcmp(argv[1], \"2\") == 0 ? 7 : 0;\n"
+                               "}\n"));
+        const auto &experiment = *fixture_->service->current();
+        const auto id = experiment.implementations.first().id;
+        ExecutionService execution(fixture_->runs, fixture_->temp.filePath("runs"),
+                                   std::make_unique<SequentialBackend>());
+        RunSeriesService series(execution);
+        QSignalSpy results(&execution, &ExecutionService::finished);
+        RunConfiguration configuration;
+        configuration.repetitions = RunConfiguration::maxRepetitions;
+        QVERIFY(
+            !series.validate(experiment, QVector<SeriesStep>(4, {id, configuration}), compiler_).isEmpty());
+        QVERIFY(!series.validate(experiment, {}, compiler_).isEmpty());
+        QVERIFY(!series.validate(experiment, {{newId(), configuration}}, compiler_).isEmpty());
+        QCOMPARE(results.size(), 0);
+
+        QVector<SeriesStep> plan;
+        configuration.repetitions = 1;
+        for (int size : {1, 2, 3}) {
+            configuration.size = size;
+            plan.append({id, configuration});
+        }
+        QVERIFY(series.validate(experiment, plan, compiler_).isEmpty());
+        QVERIFY2(series.start(experiment, plan, compiler_, &fixture_->error), qPrintable(fixture_->error));
+        plan.first().configuration.size = 99;
+        QTRY_VERIFY_WITH_TIMEOUT(!series.busy(), 60000);
+        QCOMPARE(series.state(), SeriesState::PartialFailure);
+        QCOMPARE(series.finishedConfigurations(), 3);
+        QCOMPARE(series.steps().at(0).state, SeriesStepState::Completed);
+        QCOMPARE(series.steps().at(1).state, SeriesStepState::Failed);
+        QCOMPARE(series.steps().at(2).state, SeriesStepState::Completed);
+        QCOMPARE(results.size(), 3);
+        QString seriesId;
+        for (int i = 0; i < results.size(); ++i) {
+            const auto run = qvariant_cast<RunResult>(results.at(i).first());
+            QCOMPARE(run.configuration.size, i + 1);
+            if (i == 0)
+                seriesId = run.seriesId;
+            QVERIFY(!seriesId.isEmpty());
+            QCOMPARE(run.seriesId, seriesId);
+        }
+        const auto history = fixture_->runs.list(experiment.id);
+        QCOMPARE(history.size(), 3);
+        for (const auto &run : history)
+            QCOMPARE(run.seriesId, seriesId);
+    }
+    void seriesCancellationSkipsPendingConfigurations() {
+        if (!compiler_.available)
+            QSKIP("GCC unavailable");
+        QVERIFY2(fixture_->create(), qPrintable(fixture_->error));
+        QVERIFY(fixture_->code("#include <chrono>\n#include <thread>\n"
+                               "int main() { std::this_thread::sleep_for(std::chrono::seconds(25)); }\n"));
+        const auto &experiment = *fixture_->service->current();
+        const auto id = experiment.implementations.first().id;
+        ExecutionService execution(fixture_->runs, fixture_->temp.filePath("runs"),
+                                   std::make_unique<SequentialBackend>());
+        RunSeriesService series(execution);
+        const QVector<SeriesStep> plan{{id, {}}, {id, {}}};
+        QVERIFY2(series.start(experiment, plan, compiler_, &fixture_->error), qPrintable(fixture_->error));
+        series.cancel();
+        QCOMPARE(series.state(), SeriesState::Cancelled);
+        QCOMPARE(series.finishedConfigurations(), 0);
+        QCOMPARE(series.steps().at(0).state, SeriesStepState::Skipped);
+        QCOMPARE(fixture_->runs.count(), 0);
+
+        QVERIFY2(series.start(experiment, plan, compiler_, &fixture_->error), qPrintable(fixture_->error));
+        QTRY_COMPARE_WITH_TIMEOUT(execution.state(), ExecutionState::Running, 15000);
+        series.cancel();
+        QTRY_VERIFY_WITH_TIMEOUT(!series.busy(), 15000);
+        QCOMPARE(series.state(), SeriesState::Cancelled);
+        QCOMPARE(series.finishedConfigurations(), 1);
+        QCOMPARE(series.steps().at(0).state, SeriesStepState::Cancelled);
+        QCOMPARE(series.steps().at(1).state, SeriesStepState::Skipped);
+        const auto history = fixture_->runs.list(experiment.id);
+        QCOMPARE(history.size(), 1);
+        QCOMPARE(history.first().status, ExecutionState::Cancelled);
+        QVERIFY(!history.first().representativeTimeMs);
+    }
+    void seriesDialogShowsReadOnlyPlanBeforeStarting() {
+        if (!compiler_.available)
+            QSKIP("GCC unavailable");
+        QVERIFY2(fixture_->create(), qPrintable(fixture_->error));
+        QVERIFY(fixture_->code("int main() { return 0; }\n"));
+        const auto &experiment = *fixture_->service->current();
+        const auto id = experiment.implementations.first().id;
+        ExecutionService execution(fixture_->runs, fixture_->temp.filePath("runs"),
+                                   std::make_unique<SequentialBackend>());
+        RunConfiguration configuration;
+        configuration.size = 9;
+        configuration.repetitions = 2;
+        int starts = 0;
+        RunSeriesDialog dialog(
+            execution, experiment, id, configuration, compiler_,
+            [&] {
+                ++starts;
+                return true;
+            },
+            nullptr);
+        dialog.show();
+        auto *table = dialog.findChild<QTableWidget *>("seriesPlan");
+        QVERIFY(table);
+        QCOMPARE(table->editTriggers(), QAbstractItemView::NoEditTriggers);
+        QCOMPARE(table->rowCount(), 1);
+        QCOMPARE(table->item(0, 1)->text(), QString("9"));
+        QCOMPARE(table->item(0, 3)->text(), QString("2"));
+        QCOMPARE(table->item(0, 4)->text(), QStringLiteral("Запланировано"));
+        auto *total = dialog.findChild<QLabel *>("seriesTotal");
+        QVERIFY(total && total->text().contains(QStringLiteral("выполнений: 2")));
+        QCOMPARE(starts, 0);
+        QVERIFY(!execution.busy());
+        auto *start = dialog.findChild<QPushButton *>("startSeriesButton");
+        QVERIFY(start && start->isEnabled());
+        QTest::mouseClick(start, Qt::LeftButton);
+        QCOMPARE(starts, 1);
+        QTRY_COMPARE_WITH_TIMEOUT(table->item(0, 4)->text(), QStringLiteral("Выполнено"), 60000);
+        QCOMPARE(fixture_->runs.count(), 1);
     }
     void cudaLaunchDimensionsValidateAndReachTranslator() {
         const QDir root(fixture_->temp.path());

@@ -1,0 +1,232 @@
+#include "RunSeriesDialog.h"
+#include <QDialogButtonBox>
+#include <QHeaderView>
+#include <QLabel>
+#include <QListWidget>
+#include <QProgressBar>
+#include <QPushButton>
+#include <QTableWidget>
+#include <QVBoxLayout>
+
+namespace pl {
+namespace {
+QString stepText(SeriesStepState state) {
+    switch (state) {
+    case SeriesStepState::Planned:
+        return QStringLiteral("Запланировано");
+    case SeriesStepState::Running:
+        return QStringLiteral("Выполняется");
+    case SeriesStepState::Completed:
+        return QStringLiteral("Выполнено");
+    case SeriesStepState::Failed:
+        return QStringLiteral("Ошибка");
+    case SeriesStepState::Cancelled:
+        return QStringLiteral("Отменено");
+    case SeriesStepState::Skipped:
+        return QStringLiteral("Не выполнено");
+    }
+    return {};
+}
+
+QString seriesText(SeriesState state) {
+    switch (state) {
+    case SeriesState::Ready:
+        return {};
+    case SeriesState::Running:
+        return QStringLiteral("Серия выполняется");
+    case SeriesState::Completed:
+        return QStringLiteral("Серия выполнена");
+    case SeriesState::PartialFailure:
+        return QStringLiteral("Серия завершена с ошибками");
+    case SeriesState::Failed:
+        return QStringLiteral("Серия завершилась ошибкой");
+    case SeriesState::Cancelled:
+        return QStringLiteral("Серия отменена");
+    }
+    return {};
+}
+
+QString parallelismText(const RunConfiguration &configuration, Technology technology) {
+    if (configuration.openMpThreads)
+        return QStringLiteral("Потоки: %1").arg(*configuration.openMpThreads);
+    if (configuration.mpiProcesses)
+        return QStringLiteral("Процессы: %1").arg(*configuration.mpiProcesses);
+    if (configuration.cudaLaunch) {
+        const auto &launch = *configuration.cudaLaunch;
+        const auto dimensions = [](const std::array<int, 3> &axis) {
+            return QStringLiteral("%1×%2×%3").arg(axis[0]).arg(axis[1]).arg(axis[2]);
+        };
+        return QStringLiteral("Grid %1, Block %2").arg(dimensions(launch.grid), dimensions(launch.block));
+    }
+    return technology == Technology::CudaTranslator ? QStringLiteral("Grid и Block из исходника")
+                                                    : QStringLiteral("—");
+}
+} // namespace
+
+RunSeriesDialog::RunSeriesDialog(ExecutionService &execution, const Experiment &experiment,
+                                 const QString &selectedImplementationId,
+                                 const RunConfiguration &configuration,
+                                 const ToolchainConfiguration &toolchain,
+                                 std::function<bool()> prepareSources, QWidget *parent)
+    : QDialog(parent), series_(execution), experiment_(experiment), configuration_(configuration),
+      toolchain_(toolchain), prepareSources_(std::move(prepareSources)) {
+    setObjectName("runSeriesDialog");
+    setWindowTitle(QStringLiteral("Серия запусков"));
+    resize(820, 530);
+    auto *layout = new QVBoxLayout(this);
+    auto *choose = new QLabel(QStringLiteral("Реализации"));
+    implementations_ = new QListWidget;
+    implementations_->setObjectName("seriesImplementations");
+    implementations_->setAccessibleName(choose->text());
+    implementations_->setMaximumHeight(104);
+    for (const auto &implementation : experiment_.implementations) {
+        auto *item = new QListWidgetItem(technologyName(implementation.technology), implementations_);
+        const bool available = execution.canExecute(implementation.technology, toolchain_);
+        item->setCheckState(implementation.id == selectedImplementationId && available ? Qt::Checked
+                                                                                       : Qt::Unchecked);
+        if (!available) {
+            item->setText(item->text() + QStringLiteral(" · окружение не готово"));
+            item->setFlags(item->flags() & ~(Qt::ItemIsEnabled | Qt::ItemIsUserCheckable));
+        }
+    }
+    layout->addWidget(choose);
+    layout->addWidget(implementations_);
+
+    total_ = new QLabel;
+    total_->setObjectName("seriesTotal");
+    layout->addWidget(total_);
+    table_ = new QTableWidget;
+    table_->setObjectName("seriesPlan");
+    table_->setAccessibleName(QStringLiteral("План серии"));
+    table_->setColumnCount(5);
+    table_->setHorizontalHeaderLabels({QStringLiteral("Реализация"), QStringLiteral("Размер N"),
+                                       QStringLiteral("Параллелизм"), QStringLiteral("Повторы"),
+                                       QStringLiteral("Статус")});
+    table_->horizontalHeader()->setSectionResizeMode(QHeaderView::ResizeToContents);
+    table_->horizontalHeader()->setSectionResizeMode(2, QHeaderView::Stretch);
+    table_->setSelectionBehavior(QAbstractItemView::SelectRows);
+    table_->setSelectionMode(QAbstractItemView::SingleSelection);
+    table_->setEditTriggers(QAbstractItemView::NoEditTriggers);
+    layout->addWidget(table_, 1);
+
+    summary_ = new QLabel;
+    summary_->setObjectName("seriesSummary");
+    summary_->setWordWrap(true);
+    layout->addWidget(summary_);
+    diagnostic_ = new QLabel;
+    diagnostic_->setObjectName("errorLabel");
+    diagnostic_->setTextFormat(Qt::PlainText);
+    diagnostic_->setWordWrap(true);
+    layout->addWidget(diagnostic_);
+    progress_ = new QProgressBar;
+    progress_->setAccessibleName(QStringLiteral("Прогресс по конфигурациям"));
+    progress_->setFormat(QStringLiteral("Обработано конфигураций: %v из %m"));
+    progress_->hide();
+    layout->addWidget(progress_);
+
+    auto *buttons = new QDialogButtonBox;
+    start_ = buttons->addButton(QStringLiteral("Запустить серию"), QDialogButtonBox::AcceptRole);
+    start_->setObjectName("startSeriesButton");
+    start_->setDefault(true);
+    cancel_ = buttons->addButton(QStringLiteral("Остановить серию"), QDialogButtonBox::ActionRole);
+    cancel_->setObjectName("cancelSeriesButton");
+    cancel_->hide();
+    close_ = buttons->addButton(QStringLiteral("Закрыть"), QDialogButtonBox::RejectRole);
+    layout->addWidget(buttons);
+    connect(implementations_, &QListWidget::itemChanged, this, &RunSeriesDialog::rebuildPlan);
+    connect(table_, &QTableWidget::itemSelectionChanged, this, &RunSeriesDialog::showStepDiagnostic);
+    connect(start_, &QPushButton::clicked, this, &RunSeriesDialog::start);
+    connect(cancel_, &QPushButton::clicked, this, &RunSeriesDialog::reject);
+    connect(close_, &QPushButton::clicked, this, &RunSeriesDialog::reject);
+    connect(&series_, &RunSeriesService::changed, this, &RunSeriesDialog::refreshProgress);
+    rebuildPlan();
+}
+
+void RunSeriesDialog::rebuildPlan() {
+    if (series_.state() != SeriesState::Ready)
+        return;
+    plan_.clear();
+    table_->setRowCount(0);
+    for (int index = 0; index < implementations_->count(); ++index) {
+        if (implementations_->item(index)->checkState() != Qt::Checked)
+            continue;
+        const auto &implementation = experiment_.implementations.at(index);
+        auto configuration = configuration_;
+        if (implementation.technology == Technology::OpenMP)
+            configuration.openMpThreads = configuration.openMpThreads.value_or(1);
+        else
+            configuration.openMpThreads.reset();
+        if (implementation.technology == Technology::MPI)
+            configuration.mpiProcesses = configuration.mpiProcesses.value_or(1);
+        else
+            configuration.mpiProcesses.reset();
+        if (implementation.technology != Technology::CudaTranslator)
+            configuration.cudaLaunch.reset();
+        plan_.append({implementation.id, configuration});
+        const int row = table_->rowCount();
+        table_->insertRow(row);
+        const QStringList cells{
+            technologyName(implementation.technology), QString::number(configuration.size),
+            parallelismText(configuration, implementation.technology),
+            QString::number(configuration.repetitions), stepText(SeriesStepState::Planned)};
+        for (int column = 0; column < cells.size(); ++column) {
+            auto *item = new QTableWidgetItem(cells.at(column));
+            item->setToolTip(cells.at(column));
+            table_->setItem(row, column, item);
+        }
+    }
+    total_->setText(QStringLiteral("План серии · конфигураций: %1 · выполнений: %2")
+                        .arg(plan_.size())
+                        .arg(plan_.size() * configuration_.repetitions));
+    summary_->setText(QStringLiteral("Тайм-аут: %1 с · аргументы: %2")
+                          .arg(configuration_.timeoutMs / 1000)
+                          .arg(configuration_.arguments.isEmpty() ? QStringLiteral("нет")
+                                                                  : configuration_.arguments.join(" | ")));
+    summary_->setTextFormat(Qt::PlainText);
+    const auto error = series_.validate(experiment_, plan_, toolchain_);
+    diagnostic_->setText(error);
+    start_->setEnabled(error.isEmpty());
+}
+
+void RunSeriesDialog::start() {
+    if (!prepareSources_())
+        return;
+    QString error;
+    if (!series_.start(experiment_, plan_, toolchain_, &error))
+        diagnostic_->setText(error);
+}
+
+void RunSeriesDialog::reject() {
+    if (!series_.busy()) {
+        QDialog::reject();
+        return;
+    }
+    cancel_->setEnabled(false);
+    series_.cancel();
+}
+
+void RunSeriesDialog::refreshProgress() {
+    implementations_->setEnabled(false);
+    start_->hide();
+    cancel_->setVisible(series_.busy());
+    close_->setEnabled(!series_.busy());
+    summary_->setText(seriesText(series_.state()));
+    progress_->setVisible(true);
+    progress_->setMaximum(table_->rowCount());
+    progress_->setValue(series_.finishedConfigurations());
+    const auto &steps = series_.steps();
+    for (int row = 0; row < table_->rowCount(); ++row) {
+        auto *item = table_->item(row, 4);
+        item->setText(stepText(steps.at(row).state));
+        item->setToolTip(steps.at(row).diagnostic.isEmpty() ? item->text() : steps.at(row).diagnostic);
+    }
+    showStepDiagnostic();
+}
+
+void RunSeriesDialog::showStepDiagnostic() {
+    const auto row = table_->currentRow();
+    const auto &steps = series_.steps();
+    if (series_.state() != SeriesState::Ready)
+        diagnostic_->setText(row >= 0 && row < steps.size() ? steps.at(row).diagnostic : QString{});
+}
+} // namespace pl

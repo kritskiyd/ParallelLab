@@ -42,6 +42,8 @@ class MainWindow : public QMainWindow {
     void chooseExperimentFile();
     void openExperiment(const QString &path);
     void run();
+    void runSeries();
+    bool confirmTrustedCode();
     void refresh();
     void refreshEnvironment();
     void refreshContext();

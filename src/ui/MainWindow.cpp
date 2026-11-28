@@ -1,5 +1,6 @@
 #include "MainWindow.h"
 #include "experiments/ExperimentDialog.h"
+#include "workspace/RunSeriesDialog.h"
 #include "workspace/WorkspaceWidget.h"
 #include <QCloseEvent>
 #include <QComboBox>
@@ -215,6 +216,7 @@ MainWindow::MainWindow(ExperimentService &experiments, EnvironmentService &envir
     connect(workspace_, &WorkspaceWidget::openExperimentRequested, this, &MainWindow::chooseExperimentFile);
     connect(workspace_, &WorkspaceWidget::closeExperimentRequested, this, &MainWindow::closeExperiment);
     connect(workspace_, &WorkspaceWidget::runRequested, this, &MainWindow::run);
+    connect(workspace_, &WorkspaceWidget::seriesRequested, this, &MainWindow::runSeries);
     connect(workspace_, &WorkspaceWidget::stopRequested, &execution_, &ExecutionService::cancel);
     connect(&environment_, &EnvironmentService::changed, this, &MainWindow::refreshEnvironment);
     connect(&execution_, &ExecutionService::output, workspace_, &WorkspaceWidget::appendOutput);
@@ -676,9 +678,7 @@ bool MainWindow::selectedImplementationAvailable() const {
     const auto *implementation = workspace_->selectedImplementation();
     return implementation && execution_.canExecute(implementation->technology, environment_.toolchain());
 }
-void MainWindow::run() {
-    if (!selectedImplementationAvailable() || !workspace_->hasValidRunParameters() || !workspace_->saveAll())
-        return;
+bool MainWindow::confirmTrustedCode() {
     if (!settings_.value("trustedCodeAccepted", false).toBool()) {
         if (QMessageBox::warning(
                 this, QStringLiteral("Выполнение локального кода"),
@@ -686,13 +686,29 @@ void MainWindow::run() {
                     "Программа получит права вашей учётной записи и сможет изменять файлы. Запускайте только "
                     "доверенный код. QProcess не является песочницей. Продолжить?"),
                 QMessageBox::Yes | QMessageBox::No, QMessageBox::No) != QMessageBox::Yes)
-            return;
+            return false;
         settings_.setValue("trustedCodeAccepted", true);
     }
+    return true;
+}
+void MainWindow::run() {
+    if (!selectedImplementationAvailable() || !workspace_->hasValidRunParameters() ||
+        !workspace_->saveAll() || !confirmTrustedCode())
+        return;
     QString error;
     if (!execution_.start(*experiments_.current(), workspace_->configuration(), environment_.toolchain(),
                           &error, workspace_->selectedImplementation()->id))
         QMessageBox::warning(this, QStringLiteral("Запуск"), error);
+}
+void MainWindow::runSeries() {
+    if (execution_.busy() || !experiments_.current())
+        return;
+    const auto *implementation = workspace_->selectedImplementation();
+    RunSeriesDialog dialog(
+        execution_, *experiments_.current(), implementation ? implementation->id : QString{},
+        workspace_->configuration(), environment_.toolchain(),
+        [this] { return workspace_->saveAll() && confirmTrustedCode(); }, this);
+    dialog.exec();
 }
 void MainWindow::setPage(int index) {
     navigation_->setCurrentRow(index);
