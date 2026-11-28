@@ -1972,6 +1972,50 @@ int main() {
         available->item(0, 0)->setCheckState(Qt::Unchecked);
         QVERIFY(chart->points().isEmpty());
     }
+    void chartAndTableAgreeForKnownAnalysisValues() {
+        const auto base = comparisonRecord(Technology::Sequential, 120.0);
+        auto openMp = comparisonRecord(Technology::OpenMP, 30.0);
+        openMp.configuration.openMpThreads = 4;
+        auto mpi = comparisonRecord(Technology::MPI, 40.0);
+        mpi.configuration.mpiProcesses = 6;
+        const auto cuda = comparisonRecord(Technology::CudaTranslator, 60.0);
+        const auto zero = comparisonRecord(Technology::MPI, 0.0);
+        RunAnalysisWidget widget;
+        widget.setRuns({base, openMp, mpi, cuda, zero});
+        auto *available = widget.findChild<QTableWidget *>("analysisAvailableRuns");
+        auto *table = widget.findChild<QTableWidget *>("analysisComparison");
+        auto *chart = widget.findChild<RunChartWidget *>("analysisChart");
+        auto *xAxis = widget.findChild<QComboBox *>("analysisHorizontalAxis");
+        auto *yAxis = widget.findChild<QComboBox *>("analysisVerticalAxis");
+        auto *baseline = widget.findChild<QComboBox *>("analysisBaseline");
+        QVERIFY(available && table && chart && xAxis && yAxis && baseline);
+        for (int row = 0; row < available->rowCount(); ++row)
+            available->item(row, 0)->setCheckState(Qt::Checked);
+        yAxis->setCurrentIndex(1);
+        QVERIFY(chart->points().isEmpty());
+        QCOMPARE(table->item(1, 5)->text(), QStringLiteral("—"));
+        baseline->setCurrentIndex(baseline->findData(base.id));
+        const std::array speeds{4.0, 3.0, 2.0};
+        QCOMPARE(chart->points().size(), 3);
+        for (int point = 0; point < int(speeds.size()); ++point) {
+            QCOMPARE(chart->points().at(point).value.y(), speeds[point]);
+            QCOMPARE(chart->points().at(point).value.y(), table->item(point + 1, 5)->text().toDouble());
+        }
+        QCOMPARE(table->item(4, 5)->text(), QStringLiteral("—"));
+        yAxis->setCurrentIndex(2);
+        xAxis->setCurrentIndex(1);
+        QCOMPARE(chart->points().size(), 2);
+        QCOMPARE(chart->points().at(0).value, QPointF(4, 100));
+        QCOMPARE(chart->points().at(1).value, QPointF(6, 50));
+        for (int point = 0; point < chart->points().size(); ++point)
+            QCOMPARE(chart->points().at(point).value.y(), table->item(point + 1, 6)->text().toDouble());
+        QCOMPARE(table->item(3, 6)->text(), QStringLiteral("—"));
+        QCOMPARE(table->item(4, 6)->text(), QStringLiteral("—"));
+        QVERIFY(!chart->legend().contains("CUDA"));
+        baseline->setCurrentIndex(0);
+        QVERIFY(chart->points().isEmpty());
+        QCOMPARE(table->item(2, 6)->text(), QStringLiteral("—"));
+    }
     void historyFollowsExperimentAndShowsSeriesModeAndMissingTime() {
         if (!compiler_.available)
             QSKIP("GCC unavailable");
