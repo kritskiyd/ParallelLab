@@ -2,6 +2,7 @@
 #include "domain/Models.h"
 #include <QWidget>
 
+class QComboBox;
 class QLabel;
 class QTableWidget;
 
@@ -19,6 +20,7 @@ class RunAnalysisWidget : public QWidget {
     QStringList measurementIssues_;
     QList<int> selected_;
     QTableWidget *available_, *comparison_;
+    QComboBox *baseline_;
     QLabel *prompt_, *conditions_;
 };
 } // namespace pl

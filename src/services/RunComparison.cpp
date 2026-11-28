@@ -77,4 +77,13 @@ QString comparisonIssue(const RunResult &reference, const RunResult &result) {
         return QStringLiteral("Различаются система или версия GCC.");
     return {};
 }
+
+std::optional<double> computeSpeedup(const RunResult &sequential, const RunResult &parallel) {
+    if (sequential.technology != Technology::Sequential || parallel.technology == Technology::Sequential ||
+        !measurementIssue(sequential).isEmpty() || !measurementIssue(parallel).isEmpty() ||
+        !comparisonIssue(sequential, parallel).isEmpty())
+        return std::nullopt;
+    const double speedup = *sequential.representativeTimeMs / *parallel.representativeTimeMs;
+    return std::isfinite(speedup) && speedup > 0 ? std::optional<double>{speedup} : std::nullopt;
+}
 } // namespace pl

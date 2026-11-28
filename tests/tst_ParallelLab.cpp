@@ -1841,6 +1841,47 @@ int main() {
         QVERIFY(conditions->text().contains(QStringLiteral("виртуальные"), Qt::CaseInsensitive));
         QVERIFY(conditions->text().contains("N = 128"));
     }
+    void speedupRequiresExplicitComparableSequentialBaseline() {
+        const auto sequential = comparisonRecord(Technology::Sequential, 12.0);
+        const auto anotherBase = comparisonRecord(Technology::Sequential, 18.0);
+        const auto openMp = comparisonRecord(Technology::OpenMP, 6.0);
+        const auto cuda = comparisonRecord(Technology::CudaTranslator, 24.0);
+        QCOMPARE(computeSpeedup(sequential, openMp).value_or(-1), 2.0);
+        QCOMPARE(computeSpeedup(sequential, cuda).value_or(-1), 0.5);
+        QVERIFY(!computeSpeedup(openMp, cuda));
+        QVERIFY(!computeSpeedup(sequential, anotherBase));
+        const auto zero = comparisonRecord(Technology::Sequential, 0.0);
+        QVERIFY(!computeSpeedup(zero, openMp));
+        QVERIFY(!computeSpeedup(sequential, comparisonRecord(Technology::MPI, 0.0)));
+        auto failed = openMp;
+        failed.status = ExecutionState::Failed;
+        QVERIFY(!computeSpeedup(sequential, failed));
+        auto incomparable = openMp;
+        incomparable.configuration.size *= 2;
+        QVERIFY(!computeSpeedup(sequential, incomparable));
+
+        RunAnalysisWidget widget;
+        widget.setRuns({sequential, anotherBase, openMp, cuda, zero});
+        auto *available = widget.findChild<QTableWidget *>("analysisAvailableRuns");
+        auto *comparison = widget.findChild<QTableWidget *>("analysisComparison");
+        auto *baseline = widget.findChild<QComboBox *>("analysisBaseline");
+        QVERIFY(available && comparison && baseline);
+        for (int row = 0; row < available->rowCount(); ++row)
+            available->item(row, 0)->setCheckState(Qt::Checked);
+        QCOMPARE(baseline->count(), 3);
+        QCOMPARE(baseline->currentIndex(), 0);
+        QCOMPARE(comparison->item(2, 5)->text(), QStringLiteral("—"));
+        baseline->setCurrentIndex(baseline->findData(sequential.id));
+        QCOMPARE(comparison->item(0, 4)->text(), QStringLiteral("Базовый Sequential C++"));
+        QCOMPARE(comparison->item(2, 5)->text(), QString("2.000"));
+        QCOMPARE(comparison->item(3, 5)->text(), QString("0.500"));
+        QCOMPARE(comparison->item(3, 1)->text(), QString("CPU"));
+        baseline->setCurrentIndex(baseline->findData(anotherBase.id));
+        QCOMPARE(comparison->item(2, 5)->text(), QString("3.000"));
+        available->item(1, 0)->setCheckState(Qt::Unchecked);
+        QCOMPARE(baseline->currentIndex(), 0);
+        QCOMPARE(comparison->item(1, 5)->text(), QStringLiteral("—"));
+    }
     void historyFollowsExperimentAndShowsSeriesModeAndMissingTime() {
         if (!compiler_.available)
             QSKIP("GCC unavailable");

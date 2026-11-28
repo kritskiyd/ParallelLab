@@ -1,5 +1,7 @@
 #include "RunAnalysisWidget.h"
 #include "services/RunComparison.h"
+#include <QComboBox>
+#include <QHBoxLayout>
 #include <QHeaderView>
 #include <QLabel>
 #include <QSet>
@@ -63,11 +65,23 @@ RunAnalysisWidget::RunAnalysisWidget(QWidget *parent) : QWidget(parent) {
     auto *method = new QLabel(QStringLiteral("Медиана времени процесса от запуска до завершения, мс"));
     method->setWordWrap(true);
     layout->addWidget(method);
-    comparison_ =
-        runTable({QStringLiteral("Технология"), QStringLiteral("Режим"), QStringLiteral("Параметры"),
-                  QStringLiteral("Время, мс"), QStringLiteral("Сопоставимость")},
-                 QStringLiteral("Сравнение выбранных запусков"));
+    auto *baselineRow = new QHBoxLayout;
+    auto *baselineLabel = new QLabel(QStringLiteral("База Sequential C++"));
+    baseline_ = new QComboBox;
+    baseline_->setObjectName("analysisBaseline");
+    baseline_->setAccessibleName(baselineLabel->text());
+    baseline_->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
+    baselineLabel->setBuddy(baseline_);
+    baselineRow->addWidget(baselineLabel);
+    baselineRow->addWidget(baseline_, 1);
+    baselineRow->addWidget(new QLabel(QStringLiteral("S = Tseq / Tpar")));
+    layout->addLayout(baselineRow);
+    comparison_ = runTable({QStringLiteral("Технология"), QStringLiteral("Режим"),
+                            QStringLiteral("Параметры"), QStringLiteral("Время, мс"),
+                            QStringLiteral("Сопоставимость"), QStringLiteral("Ускорение, раз")},
+                           QStringLiteral("Сравнение выбранных запусков"));
     comparison_->setObjectName("analysisComparison");
+    comparison_->horizontalHeader()->setStretchLastSection(false);
     comparison_->horizontalHeader()->setSectionResizeMode(4, QHeaderView::Stretch);
     layout->addWidget(comparison_, 1);
 
@@ -78,6 +92,7 @@ RunAnalysisWidget::RunAnalysisWidget(QWidget *parent) : QWidget(parent) {
     conditions_->setWordWrap(true);
     layout->addWidget(conditions_);
     connect(available_, &QTableWidget::itemChanged, this, [this] { updateSelection(); });
+    connect(baseline_, &QComboBox::currentIndexChanged, this, [this] { updateSelection(); });
     connect(comparison_, &QTableWidget::itemSelectionChanged, this, [this] { showConditions(); });
     updateSelection();
 }
@@ -116,13 +131,35 @@ void RunAnalysisWidget::setRuns(const QVector<RunResult> &runs) {
 void RunAnalysisWidget::updateSelection() {
     selected_.clear();
     const RunResult *reference = nullptr;
+    const RunResult *baseline = nullptr;
+    const auto baselineId = baseline_->currentData().toString();
+    const QSignalBlocker blockBaseline(baseline_);
+    baseline_->clear();
+    baseline_->addItem(QStringLiteral("Выберите последовательный запуск"));
     for (int row = 0; row < available_->rowCount(); ++row) {
         if (available_->item(row, 0)->checkState() != Qt::Checked)
             continue;
         selected_.append(row);
-        if (!reference && measurementIssues_.at(row).isEmpty())
-            reference = &runs_.at(row);
+        if (!measurementIssues_.at(row).isEmpty())
+            continue;
+        const auto &run = runs_.at(row);
+        if (!reference)
+            reference = &run;
+        if (run.technology == Technology::Sequential) {
+            baseline_->addItem(QStringLiteral("%1 · N = %2 · %3 мс")
+                                   .arg(run.createdAt.toLocalTime().toString("dd.MM.yyyy HH:mm:ss"))
+                                   .arg(run.configuration.size)
+                                   .arg(medianText(run)),
+                               run.id);
+            if (run.id == baselineId) {
+                baseline_->setCurrentIndex(baseline_->count() - 1);
+                baseline = &run;
+            }
+        }
     }
+    baseline_->setEnabled(baseline_->count() > 1);
+    if (baseline)
+        reference = baseline;
     prompt_->setText(runs_.isEmpty() ? QStringLiteral("В истории пока нет запусков для анализа.")
                                      : QStringLiteral("Отметьте сохранённые запуски для сравнения."));
     const QSignalBlocker block(comparison_);
@@ -132,13 +169,20 @@ void RunAnalysisWidget::updateSelection() {
         const auto &run = runs_.at(index);
         auto status = measurementIssues_.at(index);
         if (status.isEmpty() && reference) {
-            status = &run == reference ? QStringLiteral("Запись для сверки условий")
-                                       : comparisonIssue(*reference, run);
+            status = comparisonIssue(*reference, run);
+            if (&run == reference && status.isEmpty())
+                status = baseline ? QStringLiteral("Базовый Sequential C++")
+                                  : QStringLiteral("Запись для сверки условий");
             if (status.isEmpty())
                 status = QStringLiteral("Сопоставимы");
         }
-        const QStringList cells{technologyName(run.technology), computeModeName(run.technology),
-                                parametersText(run), medianText(run), status};
+        const auto speedup = baseline ? computeSpeedup(*baseline, run) : std::nullopt;
+        const QStringList cells{technologyName(run.technology),
+                                computeModeName(run.technology),
+                                parametersText(run),
+                                medianText(run),
+                                status,
+                                speedup ? QString::number(*speedup, 'f', 3) : QStringLiteral("—")};
         for (int column = 0; column < cells.size(); ++column) {
             auto *item = new QTableWidgetItem(cells.at(column));
             item->setToolTip(cells.at(column));
