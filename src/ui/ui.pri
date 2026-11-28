@@ -6,3 +6,5 @@ HEADERS += $$PWD/workspace/RunSamplesTable.h
 SOURCES += $$PWD/workspace/RunSamplesTable.cpp
 HEADERS += $$PWD/analysis/RunAnalysisWidget.h
 SOURCES += $$PWD/analysis/RunAnalysisWidget.cpp
+HEADERS += $$PWD/analysis/RunChartWidget.h
+SOURCES += $$PWD/analysis/RunChartWidget.cpp

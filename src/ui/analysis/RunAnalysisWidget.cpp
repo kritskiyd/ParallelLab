@@ -1,4 +1,5 @@
 #include "RunAnalysisWidget.h"
+#include "RunChartWidget.h"
 #include "services/RunComparison.h"
 #include <QComboBox>
 #include <QHBoxLayout>
@@ -6,12 +7,15 @@
 #include <QLabel>
 #include <QSet>
 #include <QSignalBlocker>
+#include <QTabWidget>
 #include <QTableWidget>
 #include <QVBoxLayout>
 #include <cmath>
 
 namespace pl {
 namespace {
+enum class PlotAxis { Size, Workers, Time, Speedup, Efficiency };
+
 QTableWidget *runTable(const QStringList &headers, const QString &name) {
     auto *table = new QTableWidget;
     table->setColumnCount(headers.size());
@@ -87,17 +91,61 @@ RunAnalysisWidget::RunAnalysisWidget(QWidget *parent) : QWidget(parent) {
     comparison_->setObjectName("analysisComparison");
     comparison_->horizontalHeader()->setStretchLastSection(false);
     comparison_->horizontalHeader()->setSectionResizeMode(4, QHeaderView::Stretch);
-    layout->addWidget(comparison_, 1);
+    auto *tabs = new QTabWidget;
+    tabs->setObjectName("analysisTabs");
+    auto *tablePage = new QWidget;
+    auto *tableLayout = new QVBoxLayout(tablePage);
+    tableLayout->addWidget(comparison_, 1);
 
     conditions_ = new QLabel;
     conditions_->setObjectName("analysisConditions");
     conditions_->setTextFormat(Qt::PlainText);
     conditions_->setTextInteractionFlags(Qt::TextSelectableByMouse | Qt::TextSelectableByKeyboard);
     conditions_->setWordWrap(true);
-    layout->addWidget(conditions_);
+    tableLayout->addWidget(conditions_);
+    tabs->addTab(tablePage, QStringLiteral("Таблица"));
+
+    auto *chartPage = new QWidget;
+    auto *chartLayout = new QVBoxLayout(chartPage);
+    auto *axisRow = new QHBoxLayout;
+    auto *xLabel = new QLabel(QStringLiteral("Ось X"));
+    horizontalAxis_ = new QComboBox;
+    horizontalAxis_->setObjectName("analysisHorizontalAxis");
+    horizontalAxis_->setAccessibleName(xLabel->text());
+    horizontalAxis_->addItem(QStringLiteral("Размер задачи N, эл."), int(PlotAxis::Size));
+    horizontalAxis_->addItem(QStringLiteral("Параллелизм p, потоки/процессы"), int(PlotAxis::Workers));
+    xLabel->setBuddy(horizontalAxis_);
+    auto *yLabel = new QLabel(QStringLiteral("Ось Y"));
+    verticalAxis_ = new QComboBox;
+    verticalAxis_->setObjectName("analysisVerticalAxis");
+    verticalAxis_->setAccessibleName(yLabel->text());
+    verticalAxis_->addItem(QStringLiteral("Время процесса, мс"), int(PlotAxis::Time));
+    verticalAxis_->addItem(QStringLiteral("Ускорение S, раз"), int(PlotAxis::Speedup));
+    verticalAxis_->addItem(QStringLiteral("Эффективность E, %"), int(PlotAxis::Efficiency));
+    yLabel->setBuddy(verticalAxis_);
+    axisRow->addWidget(xLabel);
+    axisRow->addWidget(horizontalAxis_, 1);
+    axisRow->addWidget(yLabel);
+    axisRow->addWidget(verticalAxis_, 1);
+    chartLayout->addLayout(axisRow);
+    chart_ = new RunChartWidget;
+    chartLayout->addWidget(chart_, 1);
+    legend_ = new QLabel;
+    legend_->setObjectName("analysisLegend");
+    legend_->setAccessibleName(QStringLiteral("Легенда графика"));
+    legend_->setWordWrap(true);
+    chartLayout->addWidget(legend_);
+    pointCount_ = new QLabel;
+    pointCount_->setObjectName("analysisPointCount");
+    pointCount_->setWordWrap(true);
+    chartLayout->addWidget(pointCount_);
+    tabs->addTab(chartPage, QStringLiteral("График"));
+    layout->addWidget(tabs, 2);
     connect(available_, &QTableWidget::itemChanged, this, [this] { updateSelection(); });
     connect(baseline_, &QComboBox::currentIndexChanged, this, [this] { updateSelection(); });
     connect(comparison_, &QTableWidget::itemSelectionChanged, this, [this] { showConditions(); });
+    connect(horizontalAxis_, &QComboBox::currentIndexChanged, this, [this] { updateChart(); });
+    connect(verticalAxis_, &QComboBox::currentIndexChanged, this, [this] { updateChart(); });
     updateSelection();
 }
 
@@ -168,10 +216,15 @@ void RunAnalysisWidget::updateSelection() {
                                      : QStringLiteral("Отметьте сохранённые запуски для сравнения."));
     const QSignalBlocker block(comparison_);
     comparison_->setRowCount(selected_.size());
+    plotRows_.clear();
     for (int row = 0; row < selected_.size(); ++row) {
         const auto index = selected_.at(row);
         const auto &run = runs_.at(index);
         auto status = measurementIssues_.at(index);
+        const bool measured = status.isEmpty();
+        const bool comparableAtSameSize = measured && reference && comparisonIssue(*reference, run).isEmpty();
+        const bool comparableAtDifferentSizes =
+            measured && reference && comparisonIssue(*reference, run, true).isEmpty();
         if (status.isEmpty() && reference) {
             status = comparisonIssue(*reference, run);
             if (&run == reference && status.isEmpty())
@@ -182,6 +235,9 @@ void RunAnalysisWidget::updateSelection() {
         }
         const auto speedup = baseline ? computeSpeedup(*baseline, run) : std::nullopt;
         const auto efficiency = computeEfficiencyPercent(run, speedup);
+        plotRows_.append({run.technology, run.configuration.size, parallelWorkers(run),
+                          measured ? run.representativeTimeMs : std::nullopt, speedup, efficiency,
+                          comparableAtSameSize, comparableAtDifferentSizes});
         const QStringList cells{technologyName(run.technology),
                                 computeModeName(run.technology),
                                 parametersText(run),
@@ -198,6 +254,41 @@ void RunAnalysisWidget::updateSelection() {
     if (!selected_.isEmpty() && comparison_->currentRow() < 0)
         comparison_->selectRow(0);
     showConditions();
+    updateChart();
+}
+
+void RunAnalysisWidget::updateChart() {
+    QVector<RunPlotPoint> points;
+    const bool sizeAxis = static_cast<PlotAxis>(horizontalAxis_->currentData().toInt()) == PlotAxis::Size;
+    const auto metric = static_cast<PlotAxis>(verticalAxis_->currentData().toInt());
+    for (const auto &row : plotRows_) {
+        const auto x = sizeAxis ? std::optional<int>{row.size} : row.workers;
+        if (!x || *x < 1)
+            continue;
+        std::optional<double> y;
+        switch (metric) {
+        case PlotAxis::Time:
+            if (sizeAxis ? row.comparableAtDifferentSizes : row.comparableAtSameSize)
+                y = row.time;
+            break;
+        case PlotAxis::Speedup:
+            y = row.speedup;
+            break;
+        case PlotAxis::Efficiency:
+            y = row.efficiency;
+            break;
+        default:
+            break;
+        }
+        if (y)
+            points.append({row.technology, QPointF(*x, *y)});
+    }
+    pointCount_->setText(
+        QStringLiteral("Точек: %1 из %2 выбранных запусков").arg(points.size()).arg(plotRows_.size()));
+    pointCount_->setVisible(!plotRows_.isEmpty());
+    chart_->setData(horizontalAxis_->currentText(), verticalAxis_->currentText(), std::move(points));
+    legend_->setText(chart_->legend());
+    legend_->setVisible(!legend_->text().isEmpty());
 }
 
 void RunAnalysisWidget::showConditions() {

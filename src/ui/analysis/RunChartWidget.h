@@ -1,0 +1,27 @@
+#pragma once
+#include "domain/Models.h"
+#include <QPointF>
+#include <QWidget>
+
+namespace pl {
+struct RunPlotPoint {
+    Technology technology;
+    QPointF value;
+};
+
+class RunChartWidget : public QWidget {
+    Q_OBJECT
+  public:
+    explicit RunChartWidget(QWidget *parent = nullptr);
+    void setData(QString horizontalAxis, QString verticalAxis, QVector<RunPlotPoint> points);
+    const QVector<RunPlotPoint> &points() const { return points_; }
+    QString legend() const;
+
+  protected:
+    void paintEvent(QPaintEvent *event) override;
+
+  private:
+    QString horizontalAxis_, verticalAxis_;
+    QVector<RunPlotPoint> points_;
+};
+} // namespace pl

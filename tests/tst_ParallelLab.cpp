@@ -12,6 +12,7 @@
 #include "storage/DatabaseManager.h"
 #include "ui/MainWindow.h"
 #include "ui/analysis/RunAnalysisWidget.h"
+#include "ui/analysis/RunChartWidget.h"
 #include "ui/experiments/ExperimentDialog.h"
 #include "ui/workspace/RunSeriesDialog.h"
 #include "ui/workspace/WorkspaceWidget.h"
@@ -1917,6 +1918,59 @@ int main() {
         QCOMPARE(comparison->item(3, 5)->text(), QString("1.000"));
         QCOMPARE(comparison->item(3, 6)->text(), QStringLiteral("—"));
         QVERIFY(comparison->horizontalHeaderItem(6)->text().contains('%'));
+    }
+    void chartUsesSelectedRecordsAndApplicableAxes() {
+        const auto base = comparisonRecord(Technology::Sequential, 12.0);
+        const auto openMp = comparisonRecord(Technology::OpenMP, 6.0);
+        auto mpi = comparisonRecord(Technology::MPI, 4.0);
+        mpi.configuration.size = 256;
+        const auto cuda = comparisonRecord(Technology::CudaTranslator, 24.0);
+        auto invalid = comparisonRecord(Technology::OpenMP, 3.0);
+        invalid.snapshot.cpuModel = "different CPU";
+        RunAnalysisWidget widget;
+        widget.setRuns({base, openMp, mpi, cuda, invalid});
+        widget.resize(1000, 680);
+        widget.show();
+        auto *available = widget.findChild<QTableWidget *>("analysisAvailableRuns");
+        auto *chart = widget.findChild<RunChartWidget *>("analysisChart");
+        auto *tabs = widget.findChild<QTabWidget *>("analysisTabs");
+        auto *xAxis = widget.findChild<QComboBox *>("analysisHorizontalAxis");
+        auto *yAxis = widget.findChild<QComboBox *>("analysisVerticalAxis");
+        auto *baseline = widget.findChild<QComboBox *>("analysisBaseline");
+        auto *pointCount = widget.findChild<QLabel *>("analysisPointCount");
+        QVERIFY(available && chart && tabs && xAxis && yAxis && baseline && pointCount);
+        QVERIFY(chart->points().isEmpty());
+        tabs->setCurrentIndex(1);
+        for (int row = 0; row < available->rowCount(); ++row)
+            available->item(row, 0)->setCheckState(Qt::Checked);
+        QCOMPARE(chart->points().size(), 4);
+        QCOMPARE(chart->points().at(0).value, QPointF(128, 12));
+        QCOMPARE(chart->points().at(1).value, QPointF(128, 6));
+        QCOMPARE(chart->points().at(2).value, QPointF(256, 4));
+        QCOMPARE(chart->points().at(3).value, QPointF(128, 24));
+        QVERIFY(chart->legend().contains(technologyName(Technology::CudaTranslator)));
+        QVERIFY(pointCount->text().contains(QStringLiteral("4 из 5")));
+        QVERIFY(chart->accessibleDescription().contains(QStringLiteral("мс")));
+        QVERIFY(!chart->grab().isNull());
+
+        xAxis->setCurrentIndex(1);
+        QCOMPARE(chart->points().size(), 1);
+        QCOMPARE(chart->points().first().value, QPointF(2, 6));
+        yAxis->setCurrentIndex(1);
+        QVERIFY(chart->points().isEmpty());
+        baseline->setCurrentIndex(baseline->findData(base.id));
+        QCOMPARE(chart->points().size(), 1);
+        QCOMPARE(chart->points().first().value, QPointF(2, 2));
+        xAxis->setCurrentIndex(0);
+        QCOMPARE(chart->points().size(), 2);
+        QCOMPARE(chart->points().at(1).technology, Technology::CudaTranslator);
+        QCOMPARE(chart->points().at(1).value, QPointF(128, 0.5));
+        yAxis->setCurrentIndex(2);
+        QCOMPARE(chart->points().size(), 1);
+        QCOMPARE(chart->points().first().value, QPointF(128, 100));
+        QVERIFY(chart->accessibleDescription().contains('%'));
+        available->item(0, 0)->setCheckState(Qt::Unchecked);
+        QVERIFY(chart->points().isEmpty());
     }
     void historyFollowsExperimentAndShowsSeriesModeAndMissingTime() {
         if (!compiler_.available)

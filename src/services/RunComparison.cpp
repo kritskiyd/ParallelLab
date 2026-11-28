@@ -55,12 +55,13 @@ QString measurementIssue(const RunResult &result) {
     return {};
 }
 
-QString comparisonIssue(const RunResult &reference, const RunResult &result) {
+QString comparisonIssue(const RunResult &reference, const RunResult &result, bool allowDifferentSizes) {
     if (reference.experimentId.isEmpty() || reference.experimentId != result.experimentId)
         return QStringLiteral("Записи относятся к разным экспериментам.");
     const auto &base = reference.configuration;
     const auto &configuration = result.configuration;
-    if (base.size != configuration.size || base.arguments != configuration.arguments)
+    if ((!allowDifferentSizes && base.size != configuration.size) ||
+        base.arguments != configuration.arguments)
         return QStringLiteral("Различаются N или аргументы запуска.");
     if (base.repetitions != configuration.repetitions)
         return QStringLiteral("Различается число повторов.");
