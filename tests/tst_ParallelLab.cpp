@@ -1882,6 +1882,42 @@ int main() {
         QCOMPARE(baseline->currentIndex(), 0);
         QCOMPARE(comparison->item(1, 5)->text(), QStringLiteral("—"));
     }
+    void efficiencyUsesRecordedWorkersOnlyForOpenMpAndMpi() {
+        const auto base = comparisonRecord(Technology::Sequential, 12.0);
+        auto openMp = comparisonRecord(Technology::OpenMP, 6.0);
+        openMp.configuration.openMpThreads = 4;
+        auto mpi = comparisonRecord(Technology::MPI, 4.0);
+        auto cuda = comparisonRecord(Technology::CudaTranslator, 12.0);
+        cuda.configuration.cudaLaunch = CudaLaunchDimensions{{1, 1, 1}, {64, 1, 1}};
+        QVERIFY(!parallelWorkers(cuda));
+        QVERIFY(!computeEfficiencyPercent(cuda, computeSpeedup(base, cuda)));
+        QCOMPARE(computeEfficiencyPercent(openMp, computeSpeedup(base, openMp)).value_or(-1), 50.0);
+        QCOMPARE(computeEfficiencyPercent(mpi, computeSpeedup(base, mpi)).value_or(-1), 150.0);
+        QVERIFY(!computeEfficiencyPercent(openMp, std::nullopt));
+        auto missingWorkers = mpi;
+        missingWorkers.configuration.mpiProcesses.reset();
+        QVERIFY(!computeEfficiencyPercent(missingWorkers, 2.0));
+        missingWorkers.configuration.mpiProcesses = 0;
+        QVERIFY(!computeEfficiencyPercent(missingWorkers, 2.0));
+
+        RunAnalysisWidget widget;
+        widget.setRuns({base, openMp, mpi, cuda});
+        auto *available = widget.findChild<QTableWidget *>("analysisAvailableRuns");
+        auto *comparison = widget.findChild<QTableWidget *>("analysisComparison");
+        auto *baseline = widget.findChild<QComboBox *>("analysisBaseline");
+        QVERIFY(available && comparison && baseline);
+        for (int row = 0; row < available->rowCount(); ++row)
+            available->item(row, 0)->setCheckState(Qt::Checked);
+        QCOMPARE(comparison->item(1, 6)->text(), QStringLiteral("—"));
+        baseline->setCurrentIndex(baseline->findData(base.id));
+        QVERIFY(comparison->item(1, 2)->text().contains(QStringLiteral("p = 4 (потоки)")));
+        QVERIFY(comparison->item(2, 2)->text().contains(QStringLiteral("p = 2 (процессы)")));
+        QCOMPARE(comparison->item(1, 6)->text(), QString("50.000"));
+        QCOMPARE(comparison->item(2, 6)->text(), QString("150.000"));
+        QCOMPARE(comparison->item(3, 5)->text(), QString("1.000"));
+        QCOMPARE(comparison->item(3, 6)->text(), QStringLiteral("—"));
+        QVERIFY(comparison->horizontalHeaderItem(6)->text().contains('%'));
+    }
     void historyFollowsExperimentAndShowsSeriesModeAndMissingTime() {
         if (!compiler_.available)
             QSKIP("GCC unavailable");

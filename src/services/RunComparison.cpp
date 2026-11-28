@@ -86,4 +86,21 @@ std::optional<double> computeSpeedup(const RunResult &sequential, const RunResul
     const double speedup = *sequential.representativeTimeMs / *parallel.representativeTimeMs;
     return std::isfinite(speedup) && speedup > 0 ? std::optional<double>{speedup} : std::nullopt;
 }
+
+std::optional<int> parallelWorkers(const RunResult &run) {
+    std::optional<int> workers;
+    if (run.technology == Technology::OpenMP)
+        workers = run.configuration.openMpThreads;
+    if (run.technology == Technology::MPI)
+        workers = run.configuration.mpiProcesses;
+    return workers.value_or(0) > 0 ? workers : std::nullopt;
+}
+
+std::optional<double> computeEfficiencyPercent(const RunResult &run, std::optional<double> speedup) {
+    const auto workers = parallelWorkers(run);
+    if (!workers || !speedup || !std::isfinite(*speedup) || *speedup <= 0)
+        return std::nullopt;
+    const auto percent = (*speedup / *workers) * 100;
+    return std::isfinite(percent) && percent > 0 ? std::optional<double>{percent} : std::nullopt;
+}
 } // namespace pl

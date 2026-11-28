@@ -36,10 +36,11 @@ QString medianText(const RunResult &run) {
 
 QString parametersText(const RunResult &run) {
     QStringList parts{QStringLiteral("N = %1").arg(run.configuration.size)};
-    if (run.configuration.openMpThreads)
-        parts << QStringLiteral("Потоки: %1").arg(*run.configuration.openMpThreads);
-    if (run.configuration.mpiProcesses)
-        parts << QStringLiteral("Процессы: %1").arg(*run.configuration.mpiProcesses);
+    if (const auto workers = parallelWorkers(run)) {
+        const auto kind =
+            run.technology == Technology::OpenMP ? QStringLiteral("потоки") : QStringLiteral("процессы");
+        parts << QStringLiteral("p = %1 (%2)").arg(*workers).arg(kind);
+    }
     return parts.join(QStringLiteral(" · "));
 }
 } // namespace
@@ -74,12 +75,15 @@ RunAnalysisWidget::RunAnalysisWidget(QWidget *parent) : QWidget(parent) {
     baselineLabel->setBuddy(baseline_);
     baselineRow->addWidget(baselineLabel);
     baselineRow->addWidget(baseline_, 1);
-    baselineRow->addWidget(new QLabel(QStringLiteral("S = Tseq / Tpar")));
+    auto *formula = new QLabel(QStringLiteral("S = Tseq / Tpar · E = S / p × 100%"));
+    formula->setWordWrap(true);
+    baselineRow->addWidget(formula);
     layout->addLayout(baselineRow);
-    comparison_ = runTable({QStringLiteral("Технология"), QStringLiteral("Режим"),
-                            QStringLiteral("Параметры"), QStringLiteral("Время, мс"),
-                            QStringLiteral("Сопоставимость"), QStringLiteral("Ускорение, раз")},
-                           QStringLiteral("Сравнение выбранных запусков"));
+    comparison_ =
+        runTable({QStringLiteral("Технология"), QStringLiteral("Режим"), QStringLiteral("Параметры"),
+                  QStringLiteral("Время, мс"), QStringLiteral("Сопоставимость"),
+                  QStringLiteral("Ускорение, раз"), QStringLiteral("Эффективность, %")},
+                 QStringLiteral("Сравнение выбранных запусков"));
     comparison_->setObjectName("analysisComparison");
     comparison_->horizontalHeader()->setStretchLastSection(false);
     comparison_->horizontalHeader()->setSectionResizeMode(4, QHeaderView::Stretch);
@@ -177,12 +181,14 @@ void RunAnalysisWidget::updateSelection() {
                 status = QStringLiteral("Сопоставимы");
         }
         const auto speedup = baseline ? computeSpeedup(*baseline, run) : std::nullopt;
+        const auto efficiency = computeEfficiencyPercent(run, speedup);
         const QStringList cells{technologyName(run.technology),
                                 computeModeName(run.technology),
                                 parametersText(run),
                                 medianText(run),
                                 status,
-                                speedup ? QString::number(*speedup, 'f', 3) : QStringLiteral("—")};
+                                speedup ? QString::number(*speedup, 'f', 3) : QStringLiteral("—"),
+                                efficiency ? QString::number(*efficiency, 'f', 3) : QStringLiteral("—")};
         for (int column = 0; column < cells.size(); ++column) {
             auto *item = new QTableWidgetItem(cells.at(column));
             item->setToolTip(cells.at(column));
