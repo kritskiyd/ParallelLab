@@ -65,6 +65,8 @@ std::optional<PreparedExperiment> prepareExperiment(const QString &path, QString
                         .arg(parseError.errorString()));
     if (!document.isObject())
         return fail(QStringLiteral("Манифест experiment.json должен содержать объект JSON."));
+    if (manifest.fileName() != "experiment.json")
+        return fail(QStringLiteral("Выберите файл с именем experiment.json."));
 
     const auto object = document.object();
     const auto versionValue = object.value("formatVersion");
@@ -289,7 +291,10 @@ QString ExperimentService::readSource(const QString &relative, QString *error) c
     }
     return QString::fromUtf8(*source);
 }
-bool ExperimentService::saveSource(const QString &relative, const QString &text, QString *error) {
+bool ExperimentService::saveSource(const QString &relative, const QString &text, QString *error,
+                                   bool *sourceWritten) {
+    if (sourceWritten)
+        *sourceWritten = false;
     if (!current_) {
         if (error)
             *error = QStringLiteral("Эксперимент не открыт.");
@@ -346,6 +351,8 @@ bool ExperimentService::saveSource(const QString &relative, const QString &text,
     auto object = document.object();
     if (!writeFile(path, bytes, error))
         return false;
+    if (sourceWritten)
+        *sourceWritten = true;
     object["updatedAt"] = updated.updatedAt.toString(Qt::ISODateWithMs);
     if (!writeFile(metadata.fileName(), QJsonDocument(object).toJson(), error))
         return false;

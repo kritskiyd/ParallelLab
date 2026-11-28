@@ -31,7 +31,7 @@ namespace pl {
 namespace {
 QString pickExperimentManifest(QWidget *parent, const QString &directory) {
     QFileDialog chooser(parent, QStringLiteral("Открыть эксперимент"), directory,
-                        QStringLiteral("Манифест эксперимента (*.json)"));
+                        QStringLiteral("Манифест эксперимента (experiment.json)"));
     chooser.setObjectName("experimentFileDialog");
     chooser.setAcceptMode(QFileDialog::AcceptOpen);
     chooser.setFileMode(QFileDialog::ExistingFile);

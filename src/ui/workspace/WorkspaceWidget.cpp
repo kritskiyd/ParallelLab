@@ -330,6 +330,9 @@ void WorkspaceWidget::openFile(const QString &relative, const std::optional<QStr
 void WorkspaceWidget::refresh(const std::optional<QString> &firstSourceText) {
     const auto &current = experiments_.current();
     switchExperiment(current ? current->id : QString{});
+    clearOutput();
+    consoleTabs_->setCurrentIndex(0);
+    shownState_ = ExecutionState::Idle;
     content_->setCurrentWidget(current ? editorPage_ : emptyPage_);
     if (current) {
         title_->setText(current->name);
@@ -428,9 +431,6 @@ void WorkspaceWidget::switchExperiment(const QString &id) {
     overrideCudaLaunch_->setChecked(draft.overrideCudaLaunch);
     for (std::size_t index = 0; index < cudaAxes_.size(); ++index)
         cudaAxes_[index]->setText(draft.cudaAxes[index]);
-    clearOutput();
-    consoleTabs_->setCurrentIndex(0);
-    shownState_ = ExecutionState::Idle;
 }
 void WorkspaceWidget::clearOutput() {
     for (auto *console : consoles_)
@@ -459,12 +459,15 @@ bool WorkspaceWidget::saveEditor(CodeEditor &editor) {
     const auto diskText = experiments_.readSource(relative, &error);
     if (error.isEmpty() && diskText != editor.property("savedSourceText").toString() && diskText != text)
         error = QStringLiteral("Файл изменён на диске. Скопируйте правки и откройте актуальный файл.");
-    if (!error.isEmpty() || !experiments_.saveSource(relative, text, &error)) {
+    bool sourceWritten = false;
+    const bool saved = error.isEmpty() && experiments_.saveSource(relative, text, &error, &sourceWritten);
+    if (sourceWritten)
+        editor.setProperty("savedSourceText", text);
+    if (!saved) {
         QMessageBox::warning(this, QStringLiteral("Сохранение"),
                              QStringLiteral("%1\n%2").arg(relative, error));
         return false;
     }
-    editor.setProperty("savedSourceText", text);
     editor.document()->setModified(false);
     return true;
 }

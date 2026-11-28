@@ -15,7 +15,8 @@ class ExperimentService : public QObject {
                 QString *error);
     bool open(const QString &metadataPath, QString *error, const std::function<bool()> &confirmSwitch = {});
     void closeCurrent();
-    bool saveSource(const QString &relativePath, const QString &text, QString *error);
+    bool saveSource(const QString &relativePath, const QString &text, QString *error,
+                    bool *sourceWritten = nullptr);
     QString readSource(const QString &relativePath, QString *error) const;
     static QString checkedSourcePath(const Experiment &experiment, const QString &relativePath);
   signals:

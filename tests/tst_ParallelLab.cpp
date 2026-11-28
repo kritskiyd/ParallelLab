@@ -288,6 +288,20 @@ class ParallelLabTests : public QObject {
         QCOMPARE(fixture_->service->current()->id, id);
         QCOMPARE(fixture_->experiments.list().size(), 1);
     }
+    void rejectRenamedManifestPreservesCurrentAndCatalog() {
+        QVERIFY(fixture_->create());
+        const auto original = *fixture_->service->current();
+        const QDir directory(original.directory);
+        const auto alternate = directory.filePath("experiment-copy.json");
+        QVERIFY(QFile::copy(directory.filePath("experiment.json"), alternate));
+        const auto changes = catalogChanges(*fixture_);
+        QSignalSpy changed(fixture_->service.get(), &ExperimentService::changed);
+        QVERIFY(!fixture_->service->open(alternate, &fixture_->error));
+        QVERIFY(fixture_->error.contains("experiment.json"));
+        QCOMPARE(fixture_->service->current()->id, original.id);
+        QCOMPARE(catalogChanges(*fixture_), changes);
+        QVERIFY(changed.isEmpty());
+    }
     void rejectTraversal() {
         QVERIFY(fixture_->create());
         QVERIFY(
@@ -2694,7 +2708,7 @@ int main() {
         QVERIFY2(fixture_->service->open(path, &fixture_->error), qPrintable(fixture_->error));
         QCOMPARE(fixture_->service->list().first().formatVersion, 2);
 
-        ExperimentWindow ui(*fixture_);
+        ExperimentWindow ui(*fixture_, [path](QWidget *, const QString &) { return path; });
         ui.window.show();
         ui.window.setPage(2);
         auto *tabs = ui.window.findChild<QTabWidget *>("editorTabs");
@@ -2745,6 +2759,25 @@ int main() {
         QCOMPARE(fixture_->service->readSource("openmp/main.cpp", &fixture_->error), openmpDraft);
         QCOMPARE(fixture_->service->readSource("mpi/main.cpp", &fixture_->error), QString("// mpi\n"));
         QCOMPARE(fixture_->service->readSource("cuda/main.cu", &fixture_->error), QString("// cuda\n"));
+
+        QTest::keyClick(selector, Qt::Key_Down);
+        QCOMPARE(selector->currentIndex(), 1);
+        auto *workspace = ui.window.findChild<WorkspaceWidget *>();
+        auto *size = workspace->findChild<QLineEdit *>("problemSize");
+        auto *consoles = workspace->findChild<QTabWidget *>("consoleTabs");
+        QVERIFY(size && consoles);
+        size->setText("128");
+        workspace->setExecutionState(ExecutionState::Completed, true);
+        workspace->appendOutput("previous OpenMP output", 0);
+        ui.window.setPage(1);
+        auto *open = ui.window.findChild<QPushButton *>("browseExperimentButton");
+        QVERIFY(open && open->isVisible());
+        QTest::mouseClick(open, Qt::LeftButton);
+        QCOMPARE(selector->currentIndex(), 0);
+        QCOMPARE(workspace->executionState(), ExecutionState::Idle);
+        QCOMPARE(size->text(), QString("128"));
+        auto *standardOutput = qobject_cast<QPlainTextEdit *>(consoles->widget(0));
+        QVERIFY(standardOutput && standardOutput->toPlainText().isEmpty());
 
         fixture_->service->closeCurrent();
         QVERIFY2(fixture_->service->open(path, &fixture_->error), qPrintable(fixture_->error));
@@ -3832,6 +3865,19 @@ int main() {
         QVERIFY(file.open(QIODevice::ReadOnly));
         const QString expected = mode == "save" || mode == "catalog-error" ? draft : savedText;
         QCOMPARE(QString::fromUtf8(file.readAll()), expected);
+        file.close();
+        if (mode == "catalog-error") {
+            QSqlQuery trigger(fixture_->db.database());
+            QVERIFY(trigger.exec("DROP TRIGGER refuse_experiment_save"));
+            editor->appendPlainText("// draft after the SQLite error");
+            const auto updatedDraft = editor->toPlainText();
+            const auto retry = exerciseFileDialog(close, {}, QMessageBox::Save);
+            QVERIFY(!retry.timedOut);
+            QCOMPARE(retry.messages.size(), 1);
+            QVERIFY(!fixture_->service->current());
+            QVERIFY(file.open(QIODevice::ReadOnly));
+            QCOMPARE(QString::fromUtf8(file.readAll()), updatedDraft);
+        }
     }
     void reopenAfterRecreatingServicesKeepsCatalogIdentity() {
         const QString databasePath = fixture_->temp.filePath("restart.sqlite");
