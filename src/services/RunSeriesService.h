@@ -16,6 +16,8 @@ enum class SeriesStepState { Planned, Running, Completed, Failed, Cancelled, Ski
 struct SeriesStepProgress {
     SeriesStepState state = SeriesStepState::Planned;
     QString diagnostic;
+    QVector<RunSample> samples;
+    int activeRepetition = 0;
 };
 
 class RunSeriesService : public QObject {
@@ -35,6 +37,7 @@ class RunSeriesService : public QObject {
     bool busy() const { return state_ == SeriesState::Running; }
     const QVector<SeriesStepProgress> &steps() const { return steps_; }
     int finishedConfigurations() const { return finishedConfigurations_; }
+    int finishedRepetitions() const { return finishedRepetitions_; }
 
   signals:
     void changed();
@@ -56,6 +59,7 @@ class RunSeriesService : public QObject {
     int current_ = -1;
     int successful_ = 0;
     int finishedConfigurations_ = 0;
+    int finishedRepetitions_ = 0;
     bool cancelling_ = false;
 };
 } // namespace pl

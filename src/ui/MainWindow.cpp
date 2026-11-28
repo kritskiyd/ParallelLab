@@ -1,5 +1,6 @@
 #include "MainWindow.h"
 #include "experiments/ExperimentDialog.h"
+#include "workspace/RunSamplesTable.h"
 #include "workspace/RunSeriesDialog.h"
 #include "workspace/WorkspaceWidget.h"
 #include <QCloseEvent>
@@ -396,20 +397,9 @@ QWidget *MainWindow::makeResults() {
                           ? r.snapshot.capturedAt.toLocalTime().toString(Qt::ISODate)
                           : QStringLiteral("Неизвестно")));
         lines.append(systemLines(r.snapshot));
-        samplesTable_->setRowCount(r.samples.size());
-        for (int index = 0; index < r.samples.size(); ++index) {
-            const auto &sample = r.samples[index];
-            cell(samplesTable_, index, 0, QString::number(sample.repetitionIndex));
-            cell(samplesTable_, index, 1, stateName(sample.status));
-            cell(samplesTable_, index, 2, QString::number(sample.exitCode));
-            cell(samplesTable_, index, 3,
-                 sample.executionTimeMs ? QString::number(*sample.executionTimeMs, 'f', 3)
-                                        : QStringLiteral("Нет измерения"));
-            cell(samplesTable_, index, 4,
-                 sample.processElapsedMs ? QString::number(*sample.processElapsedMs, 'f', 3)
-                                         : QStringLiteral("Неизвестно"));
-        }
-        samplesTable_->setVisible(!r.samples.isEmpty());
+        fillRunSamplesTable(*samplesTable_, r.samples,
+                            r.seriesId.isEmpty() ? 0 : r.configuration.repetitions);
+        samplesTable_->setVisible(samplesTable_->rowCount() > 0);
         lines << QStringLiteral("\nСтандартный вывод (stdout)") << r.standardOutput
               << QStringLiteral("\nОшибки (stderr)") << r.standardError << QStringLiteral("\nВывод сборки")
               << r.buildOutput;

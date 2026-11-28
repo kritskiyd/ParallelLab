@@ -25,6 +25,8 @@ class ExecutionService : public QObject {
   signals:
     void stateChanged(pl::ExecutionState state);
     void output(const QString &text, int channel);
+    void repetitionStarted(const QString &seriesId, int repetitionIndex);
+    void repetitionFinished(const QString &seriesId, const pl::RunSample &sample);
     void finished(const pl::RunResult &result);
     void storageError(const QString &message);
 

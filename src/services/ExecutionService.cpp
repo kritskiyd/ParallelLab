@@ -202,6 +202,8 @@ void ExecutionService::runNext() {
                 0);
     launch(activeBackend_->runCommand(workingDirectory_, result_.configuration, activeToolchain_),
            result_.configuration.timeoutMs);
+    if (!result_.seriesId.isEmpty())
+        emit repetitionStarted(result_.seriesId, repetition_);
 }
 void ExecutionService::processFinished(const ProcessOutcome &o) {
     const bool compiling = state_ == ExecutionState::Compiling;
@@ -255,6 +257,8 @@ void ExecutionService::processFinished(const ProcessOutcome &o) {
         if (outcome == ExecutionState::Completed)
             sample.executionTimeMs = o.elapsedMs;
         result_.samples.append(sample);
+        if (!result_.seriesId.isEmpty())
+            emit repetitionFinished(result_.seriesId, sample);
     }
     if (outcome != ExecutionState::Completed) {
         finish(outcome);

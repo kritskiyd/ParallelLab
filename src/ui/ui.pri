@@ -2,3 +2,5 @@ HEADERS += $$PWD/MainWindow.h $$PWD/editor/CodeEditor.h $$PWD/workspace/Workspac
 SOURCES += $$PWD/MainWindow.cpp $$PWD/editor/CodeEditor.cpp $$PWD/workspace/WorkspaceWidget.cpp $$PWD/experiments/ExperimentDialog.cpp
 HEADERS += $$PWD/workspace/RunSeriesDialog.h
 SOURCES += $$PWD/workspace/RunSeriesDialog.cpp
+HEADERS += $$PWD/workspace/RunSamplesTable.h
+SOURCES += $$PWD/workspace/RunSamplesTable.cpp

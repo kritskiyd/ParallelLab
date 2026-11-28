@@ -28,6 +28,7 @@
 #include <QListWidget>
 #include <QMessageBox>
 #include <QPlainTextEdit>
+#include <QProgressBar>
 #include <QPushButton>
 #include <QScopeGuard>
 #include <QSettings>
@@ -1044,7 +1045,9 @@ class ParallelLabTests : public QObject {
         ExecutionService execution(fixture_->runs, fixture_->temp.filePath("runs"),
                                    std::make_unique<SequentialBackend>());
         RunSeriesService series(execution);
-        const QVector<SeriesStep> plan{{id, {}}, {id, {}}};
+        RunConfiguration configuration;
+        configuration.repetitions = 3;
+        const QVector<SeriesStep> plan{{id, configuration}, {id, configuration}};
         QVERIFY2(series.start(experiment, plan, compiler_, &fixture_->error), qPrintable(fixture_->error));
         series.cancel();
         QCOMPARE(series.state(), SeriesState::Cancelled);
@@ -1060,10 +1063,86 @@ class ParallelLabTests : public QObject {
         QCOMPARE(series.finishedConfigurations(), 1);
         QCOMPARE(series.steps().at(0).state, SeriesStepState::Cancelled);
         QCOMPARE(series.steps().at(1).state, SeriesStepState::Skipped);
+        QCOMPARE(series.finishedRepetitions(), 1);
+        QCOMPARE(series.steps().at(0).samples.size(), 1);
+        QCOMPARE(series.steps().at(0).samples.first().status, ExecutionState::Cancelled);
+        QVERIFY(!series.steps().at(0).samples.first().executionTimeMs);
+        QVERIFY(series.steps().at(1).samples.isEmpty());
         const auto history = fixture_->runs.list(experiment.id);
         QCOMPARE(history.size(), 1);
         QCOMPARE(history.first().status, ExecutionState::Cancelled);
         QVERIFY(!history.first().representativeTimeMs);
+    }
+    void seriesShowsIndividualRepetitionsAfterPartialFailure() {
+        if (!compiler_.available)
+            QSKIP("GCC unavailable");
+        QVERIFY2(fixture_->create(), qPrintable(fixture_->error));
+        QVERIFY(fixture_->code("#include <cstdio>\n"
+                               "int main(int argc, char **argv) {\n"
+                               "    if (argc != 2 || argv[1][0] != '1') return 0;\n"
+                               "    if (auto *marker = std::fopen(\"repeat.flag\", \"rb\")) {\n"
+                               "        std::fclose(marker);\n"
+                               "        return 7;\n"
+                               "    }\n"
+                               "    auto *marker = std::fopen(\"repeat.flag\", \"wb\");\n"
+                               "    if (!marker) return 8;\n"
+                               "    return std::fclose(marker);\n"
+                               "}\n"));
+        const auto &experiment = *fixture_->service->current();
+        const auto id = experiment.implementations.first().id;
+        ExperimentWindow ui(*fixture_);
+        RunConfiguration configuration;
+        configuration.repetitions = 3;
+        RunSeriesDialog dialog(
+            ui.execution, experiment, id, configuration, compiler_, [] { return true; }, &ui.window);
+        dialog.show();
+        auto *parameter = dialog.findChild<QComboBox *>("seriesParameter");
+        auto *values = dialog.findChild<QLineEdit *>("seriesValues");
+        auto *start = dialog.findChild<QPushButton *>("startSeriesButton");
+        auto *samples = dialog.findChild<QTableWidget *>("seriesSamples");
+        auto *summary = dialog.findChild<QLabel *>("seriesSummary");
+        auto *progress = dialog.findChild<QProgressBar *>("seriesProgress");
+        QVERIFY(parameter && values && start && samples && summary && progress);
+        parameter->setCurrentIndex(parameter->findData(int(SeriesParameter::ProblemSize)));
+        values->setText("1, 2");
+        QVERIFY(start->isEnabled());
+        QCOMPARE(samples->rowCount(), 3);
+        QCOMPARE(samples->item(0, 1)->text(), QStringLiteral("Запланировано"));
+        QTest::mouseClick(start, Qt::LeftButton);
+        QTRY_COMPARE_WITH_TIMEOUT(summary->text(), QStringLiteral("Серия завершена с ошибками"), 60000);
+        QCOMPARE(progress->maximum(), 6);
+        QCOMPARE(progress->value(), 5);
+        QCOMPARE(samples->item(0, 1)->text(), stateName(ExecutionState::Completed));
+        QCOMPARE(samples->item(1, 1)->text(), stateName(ExecutionState::Failed));
+        QCOMPARE(samples->item(1, 2)->text(), QString("7"));
+        QCOMPARE(samples->item(1, 3)->text(), QStringLiteral("Нет измерения"));
+        QCOMPARE(samples->item(2, 1)->text(), QStringLiteral("Не выполнено"));
+        QCOMPARE(samples->item(2, 3)->text(), QStringLiteral("—"));
+
+        const auto history = fixture_->runs.list(experiment.id);
+        QCOMPARE(history.size(), 2);
+        const auto &failed = history.last();
+        QCOMPARE(failed.configuration.size, 1);
+        QCOMPARE(failed.samples.size(), 2);
+        QCOMPARE(failed.samples.first().repetitionIndex, 1);
+        QVERIFY(failed.samples.first().executionTimeMs);
+        QCOMPARE(failed.samples.last().repetitionIndex, 2);
+        QVERIFY(!failed.samples.last().executionTimeMs);
+        QVERIFY(!failed.representativeTimeMs);
+        QCOMPARE(history.first().samples.size(), 3);
+        QVERIFY(history.first().representativeTimeMs);
+        dialog.close();
+
+        ui.window.show();
+        ui.window.setPage(3);
+        auto *results = ui.window.findChild<QTableWidget *>("resultsTable");
+        auto *savedSamples = ui.window.findChild<QTableWidget *>("samplesTable");
+        QVERIFY(results && savedSamples);
+        QCOMPARE(results->rowCount(), 2);
+        results->selectRow(1);
+        QCOMPARE(savedSamples->rowCount(), 3);
+        QCOMPARE(savedSamples->item(2, 1)->text(), QStringLiteral("Не выполнено"));
+        QCOMPARE(savedSamples->item(2, 3)->text(), QStringLiteral("—"));
     }
     void seriesSweepAppliesOnlySupportedParametersAndPreservesOrder() {
         Experiment experiment;

@@ -1,4 +1,5 @@
 #include "RunSeriesDialog.h"
+#include "RunSamplesTable.h"
 #include <QComboBox>
 #include <QDialogButtonBox>
 #include <QFormLayout>
@@ -75,7 +76,7 @@ RunSeriesDialog::RunSeriesDialog(ExecutionService &execution, const Experiment &
       toolchain_(toolchain), prepareSources_(std::move(prepareSources)) {
     setObjectName("runSeriesDialog");
     setWindowTitle(QStringLiteral("Серия запусков"));
-    resize(820, 530);
+    resize(820, 660);
     auto *layout = new QVBoxLayout(this);
     auto *choose = new QLabel(QStringLiteral("Реализации"));
     implementations_ = new QListWidget;
@@ -125,10 +126,24 @@ RunSeriesDialog::RunSeriesDialog(ExecutionService &execution, const Experiment &
     table_->setSelectionBehavior(QAbstractItemView::SelectRows);
     table_->setSelectionMode(QAbstractItemView::SingleSelection);
     table_->setEditTriggers(QAbstractItemView::NoEditTriggers);
-    layout->addWidget(table_, 1);
+    layout->addWidget(table_, 2);
+    auto *repeatHeading = new QLabel(QStringLiteral("Повторы выбранной конфигурации"));
+    layout->addWidget(repeatHeading);
+    repeatTable_ = new QTableWidget;
+    repeatTable_->setObjectName("seriesSamples");
+    repeatTable_->setAccessibleName(repeatHeading->text());
+    repeatTable_->setColumnCount(5);
+    repeatTable_->setHorizontalHeaderLabels(
+        {QStringLiteral("Повтор"), QStringLiteral("Статус"), QStringLiteral("Код выхода"),
+         QStringLiteral("Время измерения, мс"), QStringLiteral("Длительность процесса, мс")});
+    repeatTable_->horizontalHeader()->setSectionResizeMode(QHeaderView::ResizeToContents);
+    repeatTable_->horizontalHeader()->setSectionResizeMode(1, QHeaderView::Stretch);
+    repeatTable_->setEditTriggers(QAbstractItemView::NoEditTriggers);
+    layout->addWidget(repeatTable_, 1);
 
     summary_ = new QLabel;
     summary_->setObjectName("seriesSummary");
+    summary_->setTextFormat(Qt::PlainText);
     summary_->setWordWrap(true);
     layout->addWidget(summary_);
     diagnostic_ = new QLabel;
@@ -137,8 +152,9 @@ RunSeriesDialog::RunSeriesDialog(ExecutionService &execution, const Experiment &
     diagnostic_->setWordWrap(true);
     layout->addWidget(diagnostic_);
     progress_ = new QProgressBar;
-    progress_->setAccessibleName(QStringLiteral("Прогресс по конфигурациям"));
-    progress_->setFormat(QStringLiteral("Обработано конфигураций: %v из %m"));
+    progress_->setObjectName("seriesProgress");
+    progress_->setAccessibleName(QStringLiteral("Прогресс по выполнениям"));
+    progress_->setFormat(QStringLiteral("Обработано выполнений: %v из %m"));
     progress_->hide();
     layout->addWidget(progress_);
 
@@ -154,7 +170,7 @@ RunSeriesDialog::RunSeriesDialog(ExecutionService &execution, const Experiment &
     connect(implementations_, &QListWidget::itemChanged, this, &RunSeriesDialog::rebuildPlan);
     connect(parameter_, &QComboBox::currentIndexChanged, this, &RunSeriesDialog::rebuildPlan);
     connect(values_, &QLineEdit::textChanged, this, &RunSeriesDialog::rebuildPlan);
-    connect(table_, &QTableWidget::itemSelectionChanged, this, &RunSeriesDialog::showStepDiagnostic);
+    connect(table_, &QTableWidget::itemSelectionChanged, this, &RunSeriesDialog::showStepDetails);
     connect(start_, &QPushButton::clicked, this, &RunSeriesDialog::start);
     connect(cancel_, &QPushButton::clicked, this, &RunSeriesDialog::reject);
     connect(close_, &QPushButton::clicked, this, &RunSeriesDialog::reject);
@@ -204,11 +220,11 @@ void RunSeriesDialog::rebuildPlan() {
     }
     plan_ = error.isEmpty() ? RunSeriesService::sweep(experiment_, basePlan, parameter, values, error)
                             : QVector<SeriesStep>{};
-    int totalExecutions = 0;
+    plannedExecutions_ = 0;
     for (const auto &step : plan_) {
         const auto &configuration = step.configuration;
         const auto technology = technologies.value(step.implementationId);
-        totalExecutions += configuration.repetitions;
+        plannedExecutions_ += configuration.repetitions;
         const int row = table_->rowCount();
         table_->insertRow(row);
         const QStringList cells{technologyName(technology), QString::number(configuration.size),
@@ -223,16 +239,18 @@ void RunSeriesDialog::rebuildPlan() {
     }
     total_->setText(QStringLiteral("План серии · конфигураций: %1 · выполнений: %2")
                         .arg(plan_.size())
-                        .arg(totalExecutions));
+                        .arg(plannedExecutions_));
     summary_->setText(QStringLiteral("Тайм-аут: %1 с · аргументы: %2")
                           .arg(configuration_.timeoutMs / 1000)
                           .arg(configuration_.arguments.isEmpty() ? QStringLiteral("нет")
                                                                   : configuration_.arguments.join(" | ")));
-    summary_->setTextFormat(Qt::PlainText);
     if (error.isEmpty())
         error = series_.validate(experiment_, plan_, toolchain_);
     diagnostic_->setText(error);
     start_->setEnabled(error.isEmpty());
+    if (table_->rowCount() > 0)
+        table_->setCurrentCell(0, 0);
+    showStepDetails();
 }
 
 void RunSeriesDialog::start() {
@@ -261,21 +279,35 @@ void RunSeriesDialog::refreshProgress() {
     close_->setEnabled(!series_.busy());
     summary_->setText(seriesText(series_.state()));
     progress_->setVisible(true);
-    progress_->setMaximum(table_->rowCount());
-    progress_->setValue(series_.finishedConfigurations());
+    progress_->setMaximum(plannedExecutions_);
+    progress_->setValue(series_.finishedRepetitions());
     const auto &steps = series_.steps();
     for (int row = 0; row < table_->rowCount(); ++row) {
         auto *item = table_->item(row, 4);
         item->setText(stepText(steps.at(row).state));
         item->setToolTip(steps.at(row).diagnostic.isEmpty() ? item->text() : steps.at(row).diagnostic);
     }
-    showStepDiagnostic();
+    showStepDetails();
 }
 
-void RunSeriesDialog::showStepDiagnostic() {
+void RunSeriesDialog::showStepDetails() {
     const auto row = table_->currentRow();
+    if (row < 0 || row >= plan_.size()) {
+        repeatTable_->setRowCount(0);
+        return;
+    }
     const auto &steps = series_.steps();
-    if (series_.state() != SeriesState::Ready)
-        diagnostic_->setText(row >= 0 && row < steps.size() ? steps.at(row).diagnostic : QString{});
+    const auto *step = row < steps.size() ? &steps.at(row) : nullptr;
+    const auto repetitions = plan_.at(row).configuration.repetitions;
+    if (repetitions < 1 || repetitions > RunConfiguration::maxRepetitions) {
+        repeatTable_->setRowCount(0);
+        return;
+    }
+    const bool finished =
+        step && step->state != SeriesStepState::Planned && step->state != SeriesStepState::Running;
+    fillRunSamplesTable(*repeatTable_, step ? step->samples : QVector<RunSample>{}, repetitions, finished,
+                        step ? step->activeRepetition : 0);
+    if (step)
+        diagnostic_->setText(step->diagnostic);
 }
 } // namespace pl

@@ -8,6 +8,23 @@ RunSeriesService::RunSeriesService(ExecutionService &execution, QObject *parent)
     next_.setSingleShot(true);
     connect(&next_, &QTimer::timeout, this, &RunSeriesService::advance);
     connect(&execution_, &ExecutionService::finished, this, &RunSeriesService::runFinished);
+    connect(&execution_, &ExecutionService::repetitionStarted, this,
+            [this](const QString &seriesId, int index) {
+                if (!busy() || id_ != seriesId)
+                    return;
+                steps_[current_].activeRepetition = index;
+                emit changed();
+            });
+    connect(&execution_, &ExecutionService::repetitionFinished, this,
+            [this](const QString &seriesId, const RunSample &sample) {
+                if (!busy() || id_ != seriesId)
+                    return;
+                auto &step = steps_[current_];
+                step.activeRepetition = 0;
+                step.samples.append(sample);
+                ++finishedRepetitions_;
+                emit changed();
+            });
     connect(&execution_, &ExecutionService::storageError, this, [this](const QString &error) {
         if (busy())
             storageError_ = error;
@@ -117,6 +134,7 @@ bool RunSeriesService::start(const Experiment &experiment, const QVector<SeriesS
     current_ = -1;
     successful_ = 0;
     finishedConfigurations_ = 0;
+    finishedRepetitions_ = 0;
     cancelling_ = false;
     next_.start(0);
     emit changed();
@@ -146,6 +164,7 @@ void RunSeriesService::runFinished(const RunResult &result) {
         return;
     auto &progress = steps_[current_];
     ++finishedConfigurations_;
+    progress.activeRepetition = 0;
     if (result.status == ExecutionState::Cancelled) {
         progress.state = SeriesStepState::Cancelled;
     } else if (result.status == ExecutionState::Completed && result.savedInHistory) {

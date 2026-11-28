@@ -24,7 +24,7 @@ class RunSeriesDialog : public QDialog {
     void rebuildPlan();
     void start();
     void refreshProgress();
-    void showStepDiagnostic();
+    void showStepDetails();
 
     RunSeriesService series_;
     Experiment experiment_;
@@ -35,9 +35,10 @@ class RunSeriesDialog : public QDialog {
     QListWidget *implementations_;
     QComboBox *parameter_;
     QLineEdit *values_;
-    QTableWidget *table_;
+    QTableWidget *table_, *repeatTable_;
     QLabel *total_, *summary_, *diagnostic_;
     QProgressBar *progress_;
     QPushButton *start_, *cancel_, *close_;
+    int plannedExecutions_ = 0;
 };
 } // namespace pl
