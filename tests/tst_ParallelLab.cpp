@@ -1144,6 +1144,47 @@ class ParallelLabTests : public QObject {
         QCOMPARE(savedSamples->item(2, 1)->text(), QStringLiteral("Не выполнено"));
         QCOMPARE(savedSamples->item(2, 3)->text(), QStringLiteral("—"));
     }
+    void seriesStopsOnStorageErrorAndKeepsCompletedRuns() {
+        if (!compiler_.available)
+            QSKIP("GCC unavailable");
+        QVERIFY2(fixture_->create(), qPrintable(fixture_->error));
+        QVERIFY(fixture_->code("int main() { return 0; }\n"));
+        QSqlQuery query(fixture_->db.database());
+        QVERIFY(query.exec("CREATE TRIGGER refuse_second_series_sample BEFORE INSERT ON run_samples "
+                           "WHEN (SELECT COUNT(*) FROM runs) > 1 "
+                           "BEGIN SELECT RAISE(ABORT, 'series sample write denied'); END"));
+        const auto &experiment = *fixture_->service->current();
+        const auto id = experiment.implementations.first().id;
+        ExecutionService execution(fixture_->runs, fixture_->temp.filePath("runs"),
+                                   std::make_unique<SequentialBackend>());
+        RunSeriesService series(execution);
+        QSignalSpy finished(&execution, &ExecutionService::finished);
+        QSignalSpy storageErrors(&execution, &ExecutionService::storageError);
+        const QVector<SeriesStep> plan{{id, {}}, {id, {}}, {id, {}}};
+        QVERIFY2(series.start(experiment, plan, compiler_, &fixture_->error), qPrintable(fixture_->error));
+        QTRY_VERIFY_WITH_TIMEOUT(!series.busy(), 60000);
+        QCOMPARE(series.state(), SeriesState::PartialFailure);
+        QCOMPARE(series.finishedConfigurations(), 2);
+        QCOMPARE(series.finishedRepetitions(), 2);
+        QCOMPARE(series.steps().at(0).state, SeriesStepState::Completed);
+        QCOMPARE(series.steps().at(1).state, SeriesStepState::Failed);
+        QVERIFY(series.steps().at(1).diagnostic.contains("series sample write denied"));
+        QCOMPARE(series.steps().at(2).state, SeriesStepState::Skipped);
+        QVERIFY(series.steps().at(2).samples.isEmpty());
+        QCOMPARE(storageErrors.size(), 1);
+        QCOMPARE(finished.size(), 2);
+        const auto first = qvariant_cast<RunResult>(finished.first().first());
+        const auto second = qvariant_cast<RunResult>(finished.last().first());
+        QVERIFY(first.savedInHistory);
+        QVERIFY(!second.savedInHistory);
+        const auto history = fixture_->runs.list(experiment.id);
+        QCOMPARE(history.size(), 1);
+        QCOMPARE(history.first().id, first.id);
+        QCOMPARE(history.first().seriesId, second.seriesId);
+        QVERIFY(query.exec("SELECT COUNT(*) FROM system_snapshots"));
+        QVERIFY(query.next());
+        QCOMPARE(query.value(0).toInt(), 1);
+    }
     void seriesSweepAppliesOnlySupportedParametersAndPreservesOrder() {
         Experiment experiment;
         const Implementation sequential{newId(), Technology::Sequential, {"main.cpp"}};
