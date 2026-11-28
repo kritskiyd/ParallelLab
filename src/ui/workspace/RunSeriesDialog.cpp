@@ -1,7 +1,10 @@
 #include "RunSeriesDialog.h"
+#include <QComboBox>
 #include <QDialogButtonBox>
+#include <QFormLayout>
 #include <QHeaderView>
 #include <QLabel>
+#include <QLineEdit>
 #include <QListWidget>
 #include <QProgressBar>
 #include <QPushButton>
@@ -92,6 +95,21 @@ RunSeriesDialog::RunSeriesDialog(ExecutionService &execution, const Experiment &
     layout->addWidget(choose);
     layout->addWidget(implementations_);
 
+    auto *parameters = new QFormLayout;
+    parameter_ = new QComboBox;
+    parameter_->setObjectName("seriesParameter");
+    parameter_->addItem(QStringLiteral("Без перебора"), int(SeriesParameter::Fixed));
+    parameter_->addItem(QStringLiteral("Размер задачи N"), int(SeriesParameter::ProblemSize));
+    parameter_->addItem(QStringLiteral("Потоки OpenMP"), int(SeriesParameter::OpenMpThreads));
+    parameter_->addItem(QStringLiteral("Процессы MPI"), int(SeriesParameter::MpiProcesses));
+    parameters->addRow(QStringLiteral("Изменяемый параметр"), parameter_);
+    values_ = new QLineEdit;
+    values_->setObjectName("seriesValues");
+    values_->setPlaceholderText(QStringLiteral("Например, 128, 256, 512"));
+    values_->setMaxLength(1600);
+    parameters->addRow(QStringLiteral("Значения через запятую"), values_);
+    layout->addLayout(parameters);
+
     total_ = new QLabel;
     total_->setObjectName("seriesTotal");
     layout->addWidget(total_);
@@ -134,6 +152,8 @@ RunSeriesDialog::RunSeriesDialog(ExecutionService &execution, const Experiment &
     close_ = buttons->addButton(QStringLiteral("Закрыть"), QDialogButtonBox::RejectRole);
     layout->addWidget(buttons);
     connect(implementations_, &QListWidget::itemChanged, this, &RunSeriesDialog::rebuildPlan);
+    connect(parameter_, &QComboBox::currentIndexChanged, this, &RunSeriesDialog::rebuildPlan);
+    connect(values_, &QLineEdit::textChanged, this, &RunSeriesDialog::rebuildPlan);
     connect(table_, &QTableWidget::itemSelectionChanged, this, &RunSeriesDialog::showStepDiagnostic);
     connect(start_, &QPushButton::clicked, this, &RunSeriesDialog::start);
     connect(cancel_, &QPushButton::clicked, this, &RunSeriesDialog::reject);
@@ -145,7 +165,8 @@ RunSeriesDialog::RunSeriesDialog(ExecutionService &execution, const Experiment &
 void RunSeriesDialog::rebuildPlan() {
     if (series_.state() != SeriesState::Ready)
         return;
-    plan_.clear();
+    QVector<SeriesStep> basePlan;
+    QHash<QString, Technology> technologies;
     table_->setRowCount(0);
     for (int index = 0; index < implementations_->count(); ++index) {
         if (implementations_->item(index)->checkState() != Qt::Checked)
@@ -162,13 +183,38 @@ void RunSeriesDialog::rebuildPlan() {
             configuration.mpiProcesses.reset();
         if (implementation.technology != Technology::CudaTranslator)
             configuration.cudaLaunch.reset();
-        plan_.append({implementation.id, configuration});
+        basePlan.append({implementation.id, configuration});
+        technologies.insert(implementation.id, implementation.technology);
+    }
+
+    const auto parameter = static_cast<SeriesParameter>(parameter_->currentData().toInt());
+    values_->setEnabled(parameter != SeriesParameter::Fixed);
+    QList<int> values;
+    QString error;
+    if (parameter != SeriesParameter::Fixed && !values_->text().trimmed().isEmpty()) {
+        for (const auto &part : values_->text().split(',')) {
+            bool isInteger = false;
+            const int value = part.trimmed().toInt(&isInteger);
+            if (!isInteger) {
+                error = QStringLiteral("Введите целые числа через запятую.");
+                break;
+            }
+            values.append(value);
+        }
+    }
+    plan_ = error.isEmpty() ? RunSeriesService::sweep(experiment_, basePlan, parameter, values, error)
+                            : QVector<SeriesStep>{};
+    int totalExecutions = 0;
+    for (const auto &step : plan_) {
+        const auto &configuration = step.configuration;
+        const auto technology = technologies.value(step.implementationId);
+        totalExecutions += configuration.repetitions;
         const int row = table_->rowCount();
         table_->insertRow(row);
-        const QStringList cells{
-            technologyName(implementation.technology), QString::number(configuration.size),
-            parallelismText(configuration, implementation.technology),
-            QString::number(configuration.repetitions), stepText(SeriesStepState::Planned)};
+        const QStringList cells{technologyName(technology), QString::number(configuration.size),
+                                parallelismText(configuration, technology),
+                                QString::number(configuration.repetitions),
+                                stepText(SeriesStepState::Planned)};
         for (int column = 0; column < cells.size(); ++column) {
             auto *item = new QTableWidgetItem(cells.at(column));
             item->setToolTip(cells.at(column));
@@ -177,13 +223,14 @@ void RunSeriesDialog::rebuildPlan() {
     }
     total_->setText(QStringLiteral("План серии · конфигураций: %1 · выполнений: %2")
                         .arg(plan_.size())
-                        .arg(plan_.size() * configuration_.repetitions));
+                        .arg(totalExecutions));
     summary_->setText(QStringLiteral("Тайм-аут: %1 с · аргументы: %2")
                           .arg(configuration_.timeoutMs / 1000)
                           .arg(configuration_.arguments.isEmpty() ? QStringLiteral("нет")
                                                                   : configuration_.arguments.join(" | ")));
     summary_->setTextFormat(Qt::PlainText);
-    const auto error = series_.validate(experiment_, plan_, toolchain_);
+    if (error.isEmpty())
+        error = series_.validate(experiment_, plan_, toolchain_);
     diagnostic_->setText(error);
     start_->setEnabled(error.isEmpty());
 }
@@ -207,6 +254,8 @@ void RunSeriesDialog::reject() {
 
 void RunSeriesDialog::refreshProgress() {
     implementations_->setEnabled(false);
+    parameter_->setEnabled(false);
+    values_->setEnabled(false);
     start_->hide();
     cancel_->setVisible(series_.busy());
     close_->setEnabled(!series_.busy());

@@ -3,7 +3,9 @@
 #include <QDialog>
 #include <functional>
 
+class QComboBox;
 class QLabel;
+class QLineEdit;
 class QListWidget;
 class QPushButton;
 class QProgressBar;
@@ -31,6 +33,8 @@ class RunSeriesDialog : public QDialog {
     std::function<bool()> prepareSources_;
     QVector<SeriesStep> plan_;
     QListWidget *implementations_;
+    QComboBox *parameter_;
+    QLineEdit *values_;
     QTableWidget *table_;
     QLabel *total_, *summary_, *diagnostic_;
     QProgressBar *progress_;

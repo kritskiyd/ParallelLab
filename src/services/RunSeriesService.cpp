@@ -1,4 +1,6 @@
 #include "RunSeriesService.h"
+#include <QSet>
+#include <algorithm>
 
 namespace pl {
 RunSeriesService::RunSeriesService(ExecutionService &execution, QObject *parent)
@@ -10,6 +12,70 @@ RunSeriesService::RunSeriesService(ExecutionService &execution, QObject *parent)
         if (busy())
             storageError_ = error;
     });
+}
+
+QVector<SeriesStep> RunSeriesService::sweep(const Experiment &experiment, const QVector<SeriesStep> &basePlan,
+                                            SeriesParameter parameter, const QList<int> &values,
+                                            QString &error) {
+    error.clear();
+    if (parameter == SeriesParameter::Fixed)
+        return basePlan;
+    auto fail = [&](const QString &message) {
+        error = message;
+        return QVector<SeriesStep>{};
+    };
+    if (values.isEmpty())
+        return fail(QStringLiteral("Введите значения параметра через запятую."));
+    if (values.size() > maxExecutions)
+        return fail(QStringLiteral("В серии допускается до %1 выполнений.").arg(maxExecutions));
+    QSet<int> seen;
+    for (const int value : values) {
+        if (value < 1)
+            return fail(QStringLiteral("Значения параметра должны быть положительными целыми числами."));
+        if (parameter == SeriesParameter::ProblemSize && value > RunConfiguration::maxSize)
+            return fail(
+                QStringLiteral("Размер задачи N должен быть от 1 до %1.").arg(RunConfiguration::maxSize));
+        if (seen.contains(value))
+            return fail(QStringLiteral("Значение %1 указано несколько раз.").arg(value));
+        seen.insert(value);
+    }
+    QVector<SeriesStep> plan;
+    int count = 0;
+    for (const auto &base : basePlan) {
+        const auto implementation =
+            std::find_if(experiment.implementations.cbegin(), experiment.implementations.cend(),
+                         [&](const Implementation &item) { return item.id == base.implementationId; });
+        if (implementation == experiment.implementations.cend())
+            return fail(QStringLiteral("Реализация отсутствует в эксперименте."));
+        if (parameter == SeriesParameter::OpenMpThreads && implementation->technology != Technology::OpenMP)
+            return fail(QStringLiteral("Для перебора потоков выберите только реализацию OpenMP."));
+        if (parameter == SeriesParameter::MpiProcesses && implementation->technology != Technology::MPI)
+            return fail(QStringLiteral("Для перебора процессов выберите только реализацию MPI."));
+        if (!base.configuration.hasValidRepetitions())
+            return fail(QStringLiteral("Число повторов должно быть от 1 до %1.")
+                            .arg(RunConfiguration::maxRepetitions));
+        for (const int value : values) {
+            count += base.configuration.repetitions;
+            if (count > maxExecutions)
+                return fail(QStringLiteral("В серии допускается до %1 выполнений.").arg(maxExecutions));
+            auto step = base;
+            switch (parameter) {
+            case SeriesParameter::ProblemSize:
+                step.configuration.size = value;
+                break;
+            case SeriesParameter::OpenMpThreads:
+                step.configuration.openMpThreads = value;
+                break;
+            case SeriesParameter::MpiProcesses:
+                step.configuration.mpiProcesses = value;
+                break;
+            case SeriesParameter::Fixed:
+                break;
+            }
+            plan.append(std::move(step));
+        }
+    }
+    return plan;
 }
 
 QString RunSeriesService::validate(const Experiment &experiment, const QVector<SeriesStep> &plan,

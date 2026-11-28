@@ -1065,6 +1065,69 @@ class ParallelLabTests : public QObject {
         QCOMPARE(history.first().status, ExecutionState::Cancelled);
         QVERIFY(!history.first().representativeTimeMs);
     }
+    void seriesSweepAppliesOnlySupportedParametersAndPreservesOrder() {
+        Experiment experiment;
+        const Implementation sequential{newId(), Technology::Sequential, {"main.cpp"}};
+        const Implementation openMp{newId(), Technology::OpenMP, {"openmp.cpp"}};
+        const Implementation mpi{newId(), Technology::MPI, {"mpi.cpp"}};
+        experiment.implementations = {sequential, openMp, mpi};
+        RunConfiguration common;
+        common.size = 256;
+        common.repetitions = 2;
+        common.arguments = QStringList{"fixed"};
+        auto openMpConfiguration = common;
+        openMpConfiguration.openMpThreads = 1;
+        auto mpiConfiguration = common;
+        mpiConfiguration.mpiProcesses = 1;
+        const QVector<SeriesStep> all{
+            {sequential.id, common}, {openMp.id, openMpConfiguration}, {mpi.id, mpiConfiguration}};
+        QString error;
+        auto plan = RunSeriesService::sweep(experiment, all, SeriesParameter::ProblemSize, {512, 128}, error);
+        QVERIFY2(error.isEmpty(), qPrintable(error));
+        QCOMPARE(plan.size(), 6);
+        for (int i = 0; i < plan.size(); ++i) {
+            QCOMPARE(plan.at(i).implementationId, all.at(i / 2).implementationId);
+            QCOMPARE(plan.at(i).configuration.size, (i % 2 == 0 ? 512 : 128));
+            QCOMPARE(plan.at(i).configuration.repetitions, 2);
+            QCOMPARE(plan.at(i).configuration.arguments, common.arguments);
+        }
+        plan =
+            RunSeriesService::sweep(experiment, {all.at(1)}, SeriesParameter::OpenMpThreads, {4, 2}, error);
+        QVERIFY2(error.isEmpty(), qPrintable(error));
+        QCOMPARE(plan.size(), 2);
+        QCOMPARE(plan.at(0).configuration.openMpThreads.value_or(0), 4);
+        QCOMPARE(plan.at(1).configuration.openMpThreads.value_or(0), 2);
+        QCOMPARE(plan.at(0).configuration.size, common.size);
+        plan = RunSeriesService::sweep(experiment, {all.at(2)}, SeriesParameter::MpiProcesses, {2, 3}, error);
+        QVERIFY2(error.isEmpty(), qPrintable(error));
+        QCOMPARE(plan.size(), 2);
+        QCOMPARE(plan.at(0).configuration.mpiProcesses.value_or(0), 2);
+        QCOMPARE(plan.at(1).configuration.mpiProcesses.value_or(0), 3);
+        QCOMPARE(all.at(0).configuration.size, 256);
+        QCOMPARE(all.at(1).configuration.openMpThreads.value_or(0), 1);
+        QCOMPARE(all.at(2).configuration.mpiProcesses.value_or(0), 1);
+
+        QVERIFY(
+            RunSeriesService::sweep(experiment, all, SeriesParameter::ProblemSize, {2, 2}, error).isEmpty());
+        QVERIFY(error.contains(QStringLiteral("несколько раз")));
+        QVERIFY(RunSeriesService::sweep(experiment, all, SeriesParameter::ProblemSize, {0}, error).isEmpty());
+        QVERIFY(RunSeriesService::sweep(experiment, all, SeriesParameter::ProblemSize,
+                                        {RunConfiguration::maxSize + 1}, error)
+                    .isEmpty());
+        QVERIFY(RunSeriesService::sweep(experiment, all, SeriesParameter::ProblemSize, {}, error).isEmpty());
+        QVERIFY(RunSeriesService::sweep(experiment, {all.at(2)}, SeriesParameter::OpenMpThreads, {2}, error)
+                    .isEmpty());
+        QVERIFY(error.contains("OpenMP"));
+        QVERIFY(RunSeriesService::sweep(experiment, {all.at(1)}, SeriesParameter::MpiProcesses, {2}, error)
+                    .isEmpty());
+        QVERIFY(error.contains("MPI"));
+        QList<int> sizes;
+        for (int size = 1; size <= 17; ++size)
+            sizes.append(size);
+        QVERIFY(
+            RunSeriesService::sweep(experiment, all, SeriesParameter::ProblemSize, sizes, error).isEmpty());
+        QVERIFY(error.contains(QString::number(RunSeriesService::maxExecutions)));
+    }
     void seriesDialogShowsReadOnlyPlanBeforeStarting() {
         if (!compiler_.available)
             QSKIP("GCC unavailable");
@@ -1099,10 +1162,32 @@ class ParallelLabTests : public QObject {
         QVERIFY(!execution.busy());
         auto *start = dialog.findChild<QPushButton *>("startSeriesButton");
         QVERIFY(start && start->isEnabled());
+        auto *parameter = dialog.findChild<QComboBox *>("seriesParameter");
+        auto *values = dialog.findChild<QLineEdit *>("seriesValues");
+        QVERIFY(parameter && values && !values->isEnabled());
+        parameter->setCurrentIndex(parameter->findData(int(SeriesParameter::OpenMpThreads)));
+        values->setText("1, 4");
+        QVERIFY(!start->isEnabled());
+        parameter->setCurrentIndex(parameter->findData(int(SeriesParameter::ProblemSize)));
+        values->setText("12, 4, 12");
+        QVERIFY(!start->isEnabled());
+        values->setText("12, ");
+        QVERIFY(!start->isEnabled());
+        values->setText("12, 4");
+        QVERIFY(start->isEnabled());
+        QCOMPARE(table->rowCount(), 2);
+        QCOMPARE(table->item(0, 1)->text(), QString("12"));
+        QCOMPARE(table->item(1, 1)->text(), QString("4"));
+        QVERIFY(total->text().contains(QStringLiteral("выполнений: 4")));
         QTest::mouseClick(start, Qt::LeftButton);
         QCOMPARE(starts, 1);
-        QTRY_COMPARE_WITH_TIMEOUT(table->item(0, 4)->text(), QStringLiteral("Выполнено"), 60000);
-        QCOMPARE(fixture_->runs.count(), 1);
+        QVERIFY(!parameter->isEnabled() && !values->isEnabled());
+        QTRY_COMPARE_WITH_TIMEOUT(table->item(1, 4)->text(), QStringLiteral("Выполнено"), 60000);
+        QCOMPARE(table->item(0, 4)->text(), QStringLiteral("Выполнено"));
+        const auto history = fixture_->runs.list(experiment.id);
+        QCOMPARE(history.size(), 2);
+        QCOMPARE(history.at(0).configuration.size, 4);
+        QCOMPARE(history.at(1).configuration.size, 12);
     }
     void cudaLaunchDimensionsValidateAndReachTranslator() {
         const QDir root(fixture_->temp.path());

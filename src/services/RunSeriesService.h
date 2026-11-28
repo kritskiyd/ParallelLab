@@ -8,6 +8,8 @@ struct SeriesStep {
     RunConfiguration configuration;
 };
 
+enum class SeriesParameter { Fixed, ProblemSize, OpenMpThreads, MpiProcesses };
+
 enum class SeriesState { Ready, Running, Completed, PartialFailure, Failed, Cancelled };
 enum class SeriesStepState { Planned, Running, Completed, Failed, Cancelled, Skipped };
 
@@ -22,6 +24,8 @@ class RunSeriesService : public QObject {
     static constexpr int maxExecutions = 100;
 
     explicit RunSeriesService(ExecutionService &execution, QObject *parent = nullptr);
+    static QVector<SeriesStep> sweep(const Experiment &experiment, const QVector<SeriesStep> &basePlan,
+                                     SeriesParameter parameter, const QList<int> &values, QString &error);
     QString validate(const Experiment &experiment, const QVector<SeriesStep> &plan,
                      const ToolchainConfiguration &toolchain) const;
     bool start(const Experiment &experiment, const QVector<SeriesStep> &plan,
