@@ -106,8 +106,14 @@ QString CudaCpuTranslator::version() const {
     return QStringLiteral("1.0");
 }
 
-CudaTranslation CudaCpuTranslator::translate(const QString &input) const {
+CudaTranslation CudaCpuTranslator::translate(const QString &input,
+                                             const std::optional<CudaLaunchDimensions> &launch) const {
     auto fail = [](const QString &error) { return CudaTranslation{{}, error}; };
+    if (launch && !launch->isValid())
+        return fail(QStringLiteral("Проверьте допустимые размеры Grid и Block для CPU-режима."));
+    const auto coordinates = [](const std::array<int, 3> &axis) {
+        return QStringLiteral("%1, %2, %3").arg(axis[0]).arg(axis[1]).arg(axis[2]);
+    };
     QString source = input;
     if (source.startsWith(QChar::ByteOrderMark))
         source.remove(0, 1);
@@ -237,8 +243,9 @@ CudaTranslation CudaCpuTranslator::translate(const QString &input) const {
             return fail(QStringLiteral("Вложенный запуск ядра не поддерживается."));
 
         // Схема вызова перенесена из прототипа автора: launchKernel(kernel, dim3(grid), dim3(block), ...).
-        const auto grid = source.mid(configStart, comma).trimmed();
-        const auto block = source.mid(delimiter + 1, configEnd - delimiter - 1).trimmed();
+        const auto grid = launch ? coordinates(launch->grid) : source.mid(configStart, comma).trimmed();
+        const auto block = launch ? coordinates(launch->block)
+                                  : source.mid(delimiter + 1, configEnd - delimiter - 1).trimmed();
         const auto args = source.mid(open + 1, close - open - 1).trimmed();
         const auto rewritten = QStringLiteral("launchKernel(%1, dim3(%2), dim3(%3)%4)")
                                    .arg(name, grid, block, args.isEmpty() ? QString{} : ", " + args);

@@ -1,6 +1,7 @@
 #include "Models.h"
 #include <QJsonArray>
 #include <QUuid>
+#include <algorithm>
 namespace pl {
 QString newId() {
     return QUuid::createUuid().toString(QUuid::WithoutBraces);
@@ -48,6 +49,31 @@ QString executionEnvironmentName(ExecutionEnvironment environment) {
     }
     return {};
 }
+bool CudaLaunchDimensions::isValid() const {
+    const auto validAxis = [](int axis) { return axis >= 1 && axis <= 65535; };
+    if (!std::all_of(grid.begin(), grid.end(), validAxis) ||
+        !std::all_of(block.begin(), block.end(), validAxis))
+        return false;
+    const auto gridVolume = quint64(grid[0]) * grid[1] * grid[2];
+    const auto blockVolume = quint64(block[0]) * block[1] * block[2];
+    return blockVolume <= 1024 && gridVolume <= 16777216 / blockVolume;
+}
+QJsonObject CudaLaunchDimensions::toJson() const {
+    return {{"grid", QJsonArray{grid[0], grid[1], grid[2]}},
+            {"block", QJsonArray{block[0], block[1], block[2]}}};
+}
+std::optional<CudaLaunchDimensions> CudaLaunchDimensions::fromJson(const QJsonObject &object) {
+    const auto gridValues = object.value("grid").toArray();
+    const auto blockValues = object.value("block").toArray();
+    if (gridValues.size() != 3 || blockValues.size() != 3)
+        return std::nullopt;
+    CudaLaunchDimensions dimensions;
+    for (int axis = 0; axis < 3; ++axis) {
+        dimensions.grid[axis] = gridValues[axis].toInt();
+        dimensions.block[axis] = blockValues[axis].toInt();
+    }
+    return dimensions.isValid() ? std::optional<CudaLaunchDimensions>{dimensions} : std::nullopt;
+}
 QJsonObject RunConfiguration::toJson() const {
     QJsonObject object{
         {"executionEnvironment", environment == ExecutionEnvironment::Docker ? "docker" : "native"},
@@ -60,11 +86,14 @@ QJsonObject RunConfiguration::toJson() const {
         object["openMpThreads"] = *openMpThreads;
     if (mpiProcesses)
         object["mpiProcesses"] = *mpiProcesses;
+    if (cudaLaunch)
+        object["cudaLaunch"] = cudaLaunch->toJson();
     return object;
 }
 bool RunConfiguration::hasValidParallelism(Technology technology) const {
     return (technology != Technology::OpenMP || openMpThreads.value_or(0) > 0) &&
-           (technology != Technology::MPI || mpiProcesses.value_or(0) > 0);
+           (technology != Technology::MPI || mpiProcesses.value_or(0) > 0) &&
+           (technology != Technology::CudaTranslator || !cudaLaunch || cudaLaunch->isValid());
 }
 QJsonObject SystemSnapshot::toJson() const {
     QJsonObject o{{"cpuModel", cpuModel},

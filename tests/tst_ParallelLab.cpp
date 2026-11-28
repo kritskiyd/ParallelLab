@@ -10,6 +10,7 @@
 #include "ui/MainWindow.h"
 #include "ui/experiments/ExperimentDialog.h"
 #include "ui/workspace/WorkspaceWidget.h"
+#include <QCheckBox>
 #include <QComboBox>
 #include <QCryptographicHash>
 #include <QDialogButtonBox>
@@ -500,6 +501,7 @@ class ParallelLabTests : public QObject {
         c.repetitions = 3;
         c.openMpThreads = 2;
         c.mpiProcesses = 3;
+        c.cudaLaunch = CudaLaunchDimensions{};
         const auto r = execute(c);
         QVERIFY2(r.has_value(), qPrintable(fixture_->error));
         QCOMPARE(r->status, ExecutionState::Completed);
@@ -516,6 +518,7 @@ class ParallelLabTests : public QObject {
         const auto configuration = QJsonDocument::fromJson(record.value(0).toByteArray()).object();
         QVERIFY(!configuration.contains("openMpThreads"));
         QVERIFY(!configuration.contains("mpiProcesses"));
+        QVERIFY(!configuration.contains("cudaLaunch"));
     }
     void explicitCompilerWithEmptyPath() {
         if (!compiler_.available)
@@ -803,6 +806,62 @@ class ParallelLabTests : public QObject {
         QVERIFY(originalFile.open(QIODevice::ReadOnly));
         QCOMPARE(originalFile.readAll(), original);
         warning()->accept();
+    }
+    void cudaLaunchDimensionsValidateAndReachTranslator() {
+        const QDir root(fixture_->temp.path());
+        const QString code = "__global__ void k() {}\nint main() { k<<<1, 3>>>(); }\n";
+        QVERIFY(writeBytes(root.filePath("kernel.cu"), code.toUtf8()));
+        auto manifest = candidateManifest();
+        manifest["formatVersion"] = 2;
+        auto implementation = manifest["implementations"].toArray().first().toObject();
+        implementation["technology"] = 3;
+        implementation["sourceFiles"] = QJsonArray{"kernel.cu"};
+        manifest["implementations"] = QJsonArray{implementation};
+        const auto path = root.filePath("experiment.json");
+        QVERIFY(writeBytes(path, QJsonDocument(manifest).toJson()));
+        QVERIFY2(fixture_->service->open(path, &fixture_->error), qPrintable(fixture_->error));
+
+        ExperimentWindow ui(*fixture_);
+        ui.window.show();
+        ui.window.setPage(2);
+        auto *workspace = ui.window.findChild<WorkspaceWidget *>();
+        auto *toggle = workspace->findChild<QCheckBox *>("overrideCudaLaunch");
+        auto *preview = workspace->findChild<QPushButton *>("cudaPreviewButton");
+        auto *grid = workspace->findChild<QLineEdit *>("cudaGridZ");
+        auto *block = workspace->findChild<QLineEdit *>("cudaBlockY");
+        QVERIFY(toggle->isVisible());
+        QVERIFY(!workspace->configuration().cudaLaunch);
+        QVERIFY(!block->isEnabled());
+        toggle->setChecked(true);
+        grid->setText("3");
+        block->setText("2");
+        QVERIFY(workspace->hasValidRunParameters());
+        const auto cfg = workspace->configuration();
+        QVERIFY(cfg.cudaLaunch);
+        const auto restored = CudaLaunchDimensions::fromJson(cfg.toJson()["cudaLaunch"].toObject());
+        QVERIFY(restored);
+        QCOMPARE(restored->grid[2], 3);
+        QCOMPARE(restored->block[1], 2);
+        const auto translated = CudaCpuTranslator{}.translate(code, cfg.cudaLaunch);
+        QVERIFY2(translated.error.isEmpty(), qPrintable(translated.error));
+        QVERIFY(translated.source.contains("launchKernel(k, dim3(1, 1, 3), dim3(1, 2, 1))"));
+
+        for (const auto &invalid : {QString("0"), QString("1.5"), QString("1025")}) {
+            block->setText(invalid);
+            QVERIFY(!workspace->hasValidRunParameters());
+            QVERIFY(!preview->isEnabled());
+            QVERIFY(
+                CudaCpuTranslator{}.translate(code, workspace->configuration().cudaLaunch).source.isEmpty());
+        }
+        grid->setText("65536");
+        block->setText("1");
+        QVERIFY(!workspace->hasValidRunParameters());
+        toggle->setChecked(false);
+        QVERIFY(!workspace->configuration().cudaLaunch);
+        QVERIFY(workspace->hasValidRunParameters());
+        QVERIFY(preview->isEnabled());
+        const CudaLaunchDimensions tooMany{{65535, 65535, 1}, {2, 1, 1}};
+        QVERIFY(!tooMany.isValid());
     }
     void consoleShowsOutputBeforeProcessFinishes() {
         if (!compiler_.available)
@@ -2097,7 +2156,7 @@ int main() {
         auto *run = workspace->findChild<QPushButton *>("runButton");
         auto *selector = workspace->findChild<QComboBox *>("implementationSelector");
         const auto errors = workspace->findChildren<QLabel *>("errorLabel");
-        QCOMPARE(errors.size(), 4);
+        QCOMPARE(errors.size(), 5);
         auto *error = errors.at(isSize ? 0 : 1);
         QVERIFY(run->isEnabled());
         QVERIFY(error->isHidden());

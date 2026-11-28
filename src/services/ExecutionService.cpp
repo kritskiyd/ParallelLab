@@ -73,7 +73,9 @@ bool ExecutionService::start(const Experiment &e, const RunConfiguration &c,
     if (!backend->toolchainAvailable(toolchain))
         return fail(QStringLiteral("Проверьте окружение для %1.").arg(technologyName(selected->technology)));
     if (!c.hasValidParallelism(selected->technology))
-        return fail(QStringLiteral("Число потоков или процессов должно быть положительным целым."));
+        return fail(selected->technology == Technology::CudaTranslator
+                        ? QStringLiteral("Проверьте размеры Grid и Block для CPU-режима.")
+                        : QStringLiteral("Число потоков или процессов должно быть положительным целым."));
     result_ = {};
     result_.id = newId();
     result_.experimentId = e.id;
@@ -85,6 +87,8 @@ bool ExecutionService::start(const Experiment &e, const RunConfiguration &c,
         result_.configuration.openMpThreads.reset();
     if (selected->technology != Technology::MPI)
         result_.configuration.mpiProcesses.reset();
+    if (selected->technology != Technology::CudaTranslator)
+        result_.configuration.cudaLaunch.reset();
     result_.snapshot = captureSystem();
     if (!toolchain.compilerVersion.isEmpty())
         result_.snapshot.toolVersions["gcc"] = toolchain.compilerVersion;

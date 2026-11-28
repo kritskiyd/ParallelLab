@@ -63,8 +63,16 @@ inline cudaError_t cudaDeviceSynchronize() {
 
 template <typename KernelFunc, typename... Args>
 void launchKernel(KernelFunc kernel, dim3 grid, dim3 block, Args... args) {
-    if (!grid.x || !grid.y || !grid.z || !block.x || !block.y || !block.z)
-        throw std::invalid_argument("Grid and Block dimensions must be positive");
+    const auto valid = [](dim3 dimensions) {
+        return dimensions.x >= 1 && dimensions.y >= 1 && dimensions.z >= 1 && dimensions.x <= 65535 &&
+               dimensions.y <= 65535 && dimensions.z <= 65535;
+    };
+    if (!valid(grid) || !valid(block))
+        throw std::invalid_argument("Grid and Block axes must be between 1 and 65535");
+    const auto gridVolume = 1ULL * grid.x * grid.y * grid.z;
+    const auto blockVolume = 1ULL * block.x * block.y * block.z;
+    if (blockVolume > 1024 || gridVolume > 16777216 / blockVolume)
+        throw std::invalid_argument("CPU mode virtual work-item limit exceeded");
     gridDim = grid;
     blockDim = block;
     for (blockIdx.z = 0; blockIdx.z < grid.z; ++blockIdx.z)

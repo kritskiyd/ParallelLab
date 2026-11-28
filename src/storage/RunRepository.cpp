@@ -141,6 +141,13 @@ QVector<RunResult> RunRepository::list(const QString &experimentId, QString *err
             r.configuration.openMpThreads = c["openMpThreads"].toInt();
         if (r.technology == Technology::MPI && c.contains("mpiProcesses"))
             r.configuration.mpiProcesses = c["mpiProcesses"].toInt();
+        if (r.technology == Technology::CudaTranslator && c.contains("cudaLaunch")) {
+            r.configuration.cudaLaunch = CudaLaunchDimensions::fromJson(c["cudaLaunch"].toObject());
+            if (!r.configuration.cudaLaunch) {
+                reportUnreadable(r.id);
+                continue;
+            }
+        }
         r.sourceHash = q.value(5).toString();
         r.sourceDirectory = q.value(6).toString();
         r.compilerName = q.value(7).toString();

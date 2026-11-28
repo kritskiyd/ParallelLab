@@ -5,6 +5,7 @@
 #include <QWidget>
 class QTabWidget;
 class QComboBox;
+class QCheckBox;
 class QFormLayout;
 class QTreeWidget;
 class QSpinBox;
@@ -44,6 +45,8 @@ class WorkspaceWidget : public QWidget {
         QString openMpThreadsText = QStringLiteral("1");
         QString mpiProcessesText = QStringLiteral("1");
         int timeoutSeconds = RunConfiguration{}.timeoutMs / 1000;
+        bool overrideCudaLaunch = false;
+        std::array<QString, 6> cudaAxes{"1", "1", "1", "1", "1", "1"};
     };
 
     void openFile(const QString &relative, const std::optional<QString> &preparedText = std::nullopt);
@@ -68,8 +71,12 @@ class WorkspaceWidget : public QWidget {
     QVector<QPlainTextEdit *> consoles_;
     QSpinBox *timeout_;
     QLineEdit *size_, *repeats_, *arguments_, *openMpThreads_, *mpiProcesses_;
+    QCheckBox *overrideCudaLaunch_;
+    QWidget *cudaDimensions_;
+    std::array<QLineEdit *, 6> cudaAxes_;
     QLabel *title_, *status_, *technologyLabel_, *sizeError_, *repetitionsError_;
     QLabel *openMpThreadsError_, *mpiProcessesError_;
+    QLabel *cudaDimensionsError_;
     QPushButton *run_, *stop_, *cudaPreview_;
     bool outputTruncated_ = false;
     bool backendAvailable_ = false;

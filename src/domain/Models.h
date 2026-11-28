@@ -4,6 +4,7 @@
 #include <QMetaType>
 #include <QStringList>
 #include <QVector>
+#include <array>
 #include <optional>
 
 namespace pl {
@@ -27,6 +28,13 @@ struct Experiment {
     QVector<Implementation> implementations;
     int formatVersion = 1;
 };
+struct CudaLaunchDimensions {
+    std::array<int, 3> grid{1, 1, 1};
+    std::array<int, 3> block{1, 1, 1};
+    bool isValid() const;
+    QJsonObject toJson() const;
+    static std::optional<CudaLaunchDimensions> fromJson(const QJsonObject &object);
+};
 struct RunConfiguration {
     static constexpr int maxSize = 4096;
     static constexpr int maxRepetitions = 30;
@@ -37,6 +45,7 @@ struct RunConfiguration {
     QStringList arguments;
     std::optional<int> openMpThreads;
     std::optional<int> mpiProcesses;
+    std::optional<CudaLaunchDimensions> cudaLaunch;
     bool hasValidSize() const { return size >= 1 && size <= maxSize; }
     bool hasValidRepetitions() const { return repetitions >= 1 && repetitions <= maxRepetitions; }
     bool hasValidParallelism(Technology technology) const;

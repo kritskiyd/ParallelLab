@@ -1,5 +1,6 @@
 #include "WorkspaceWidget.h"
 #include "execution/cuda/CudaCpuTranslator.h"
+#include <QCheckBox>
 #include <QComboBox>
 #include <QCryptographicHash>
 #include <QDialog>
@@ -8,6 +9,7 @@
 #include <QFileInfo>
 #include <QFormLayout>
 #include <QFutureWatcher>
+#include <QGridLayout>
 #include <QHeaderView>
 #include <QLabel>
 #include <QLineEdit>
@@ -199,6 +201,38 @@ WorkspaceWidget::WorkspaceWidget(ExperimentService &experiments, QWidget *parent
     mpiProcessesError_->setObjectName("errorLabel");
     mpiProcessesError_->setWordWrap(true);
     form->addRow(mpiProcessesError_);
+    cudaDimensions_ = new QWidget;
+    auto *cudaLayout = new QGridLayout(cudaDimensions_);
+    cudaLayout->setContentsMargins(0, 0, 0, 0);
+    overrideCudaLaunch_ = new QCheckBox(QStringLiteral("Задать Grid и Block"));
+    overrideCudaLaunch_->setObjectName("overrideCudaLaunch");
+    overrideCudaLaunch_->setToolTip(
+        QStringLiteral("При выключенном флажке используются размеры в исходнике."));
+    cudaLayout->addWidget(overrideCudaLaunch_, 0, 0, 1, 4);
+    cudaLayout->addWidget(new QLabel(QStringLiteral("Grid")), 2, 0);
+    cudaLayout->addWidget(new QLabel(QStringLiteral("Block")), 3, 0);
+    const QStringList axisNames{"X", "Y", "Z"};
+    for (int axis = 0; axis < 3; ++axis) {
+        cudaLayout->addWidget(new QLabel(axisNames[axis]), 1, axis + 1);
+        for (int group = 0; group < 2; ++group) {
+            auto *field = new QLineEdit("1");
+            const auto name =
+                (group == 0 ? QStringLiteral("Grid ") : QStringLiteral("Block ")) + axisNames[axis];
+            field->setObjectName((group == 0 ? QStringLiteral("cudaGrid") : QStringLiteral("cudaBlock")) +
+                                 axisNames[axis]);
+            field->setAccessibleName(name);
+            field->setInputMethodHints(Qt::ImhDigitsOnly);
+            field->setMaximumWidth(60);
+            cudaAxes_[group * 3 + axis] = field;
+            cudaLayout->addWidget(field, group + 2, axis + 1);
+        }
+    }
+    cudaDimensionsError_ = new QLabel(QStringLiteral(
+        "Проверьте оси 1–65 535, до 1024 элементов блока и до 16 777 216 виртуальных потоков на запуск."));
+    cudaDimensionsError_->setObjectName("errorLabel");
+    cudaDimensionsError_->setWordWrap(true);
+    cudaLayout->addWidget(cudaDimensionsError_, 4, 0, 1, 4);
+    form->addRow(cudaDimensions_);
     timeout_ = new QSpinBox;
     timeout_->setRange(1, 300);
     timeout_->setValue(10);
@@ -214,6 +248,9 @@ WorkspaceWidget::WorkspaceWidget(ExperimentService &experiments, QWidget *parent
     connect(repeats_, &QLineEdit::textChanged, this, &WorkspaceWidget::updateRunAvailability);
     connect(openMpThreads_, &QLineEdit::textChanged, this, &WorkspaceWidget::updateRunAvailability);
     connect(mpiProcesses_, &QLineEdit::textChanged, this, &WorkspaceWidget::updateRunAvailability);
+    connect(overrideCudaLaunch_, &QCheckBox::toggled, this, &WorkspaceWidget::updateRunAvailability);
+    for (auto *axis : cudaAxes_)
+        connect(axis, &QLineEdit::textChanged, this, &WorkspaceWidget::updateRunAvailability);
     right->addLayout(form);
     auto *measurement = new QLabel(QStringLiteral("Wall-clock process time\nМедиана успешных повторов"));
     measurement->setObjectName("mutedLabel");
@@ -374,9 +411,14 @@ void WorkspaceWidget::showImplementation(const std::optional<QString> &firstSour
 void WorkspaceWidget::switchExperiment(const QString &id) {
     if (experimentId_ == id)
         return;
-    if (!experimentId_.isEmpty())
-        runDrafts_.insert(experimentId_, {size_->text(), repeats_->text(), arguments_->text(),
-                                          openMpThreads_->text(), mpiProcesses_->text(), timeout_->value()});
+    if (!experimentId_.isEmpty()) {
+        RunDraft draft{size_->text(),          repeats_->text(),      arguments_->text(),
+                       openMpThreads_->text(), mpiProcesses_->text(), timeout_->value()};
+        draft.overrideCudaLaunch = overrideCudaLaunch_->isChecked();
+        for (std::size_t index = 0; index < cudaAxes_.size(); ++index)
+            draft.cudaAxes[index] = cudaAxes_[index]->text();
+        runDrafts_.insert(experimentId_, draft);
+    }
     experimentId_ = id;
     const auto draft = runDrafts_.value(id);
     size_->setText(draft.sizeText);
@@ -385,6 +427,9 @@ void WorkspaceWidget::switchExperiment(const QString &id) {
     arguments_->setText(draft.argumentText);
     openMpThreads_->setText(draft.openMpThreadsText);
     mpiProcesses_->setText(draft.mpiProcessesText);
+    overrideCudaLaunch_->setChecked(draft.overrideCudaLaunch);
+    for (std::size_t index = 0; index < cudaAxes_.size(); ++index)
+        cudaAxes_[index]->setText(draft.cudaAxes[index]);
     clearOutput();
     consoleTabs_->setCurrentIndex(0);
     shownState_ = ExecutionState::Idle;
@@ -521,7 +566,9 @@ void WorkspaceWidget::previewCudaTranslation() {
                 layout->addWidget(buttons);
                 dialog->open();
             });
-    watcher->setFuture(QtConcurrent::run([source] { return CudaCpuTranslator{}.translate(source); }));
+    const auto launch = configuration().cudaLaunch;
+    watcher->setFuture(
+        QtConcurrent::run([source, launch] { return CudaCpuTranslator{}.translate(source, launch); }));
 }
 bool WorkspaceWidget::confirmLeave() {
     if (!hasChanges())
@@ -541,6 +588,14 @@ RunConfiguration WorkspaceWidget::configuration() const {
         c.openMpThreads = openMpThreads_->text().toInt();
     if (technology_ == Technology::MPI)
         c.mpiProcesses = mpiProcesses_->text().toInt();
+    if (technology_ == Technology::CudaTranslator && overrideCudaLaunch_->isChecked()) {
+        CudaLaunchDimensions launch;
+        for (int axis = 0; axis < 3; ++axis) {
+            launch.grid[axis] = cudaAxes_[axis]->text().toInt();
+            launch.block[axis] = cudaAxes_[axis + 3]->text().toInt();
+        }
+        c.cudaLaunch = launch;
+    }
     return c;
 }
 bool WorkspaceWidget::hasValidRunParameters() const {
@@ -562,7 +617,12 @@ void WorkspaceWidget::updateRunAvailability() {
     const bool busy = shownState_ == ExecutionState::Compiling || shownState_ == ExecutionState::Running;
     const bool cudaSelected = technology_ == Technology::CudaTranslator && selectedImplementation();
     cudaPreview_->setVisible(cudaSelected);
-    cudaPreview_->setEnabled(cudaSelected && !busy && !translating_);
+    cudaPreview_->setEnabled(cudaSelected && !busy && !translating_ && validParallelism);
+    runForm_->setRowVisible(cudaDimensions_, cudaSelected);
+    overrideCudaLaunch_->setEnabled(!busy);
+    for (auto *field : cudaAxes_)
+        field->setEnabled(!busy && overrideCudaLaunch_->isChecked());
+    cudaDimensionsError_->setVisible(cudaSelected && !validParallelism);
     run_->setEnabled(!busy && backendAvailable_ && selectedImplementation() && parameters.hasValidSize() &&
                      parameters.hasValidRepetitions() && validParallelism);
 }
