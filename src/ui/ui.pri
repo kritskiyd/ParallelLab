@@ -4,3 +4,5 @@ HEADERS += $$PWD/workspace/RunSeriesDialog.h
 SOURCES += $$PWD/workspace/RunSeriesDialog.cpp
 HEADERS += $$PWD/workspace/RunSamplesTable.h
 SOURCES += $$PWD/workspace/RunSamplesTable.cpp
+HEADERS += $$PWD/analysis/RunAnalysisWidget.h
+SOURCES += $$PWD/analysis/RunAnalysisWidget.cpp

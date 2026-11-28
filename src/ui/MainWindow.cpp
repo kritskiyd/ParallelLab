@@ -1,4 +1,5 @@
 #include "MainWindow.h"
+#include "analysis/RunAnalysisWidget.h"
 #include "experiments/ExperimentDialog.h"
 #include "workspace/RunSamplesTable.h"
 #include "workspace/RunSeriesDialog.h"
@@ -195,14 +196,8 @@ MainWindow::MainWindow(ExperimentService &experiments, EnvironmentService &envir
     workspace_ = new WorkspaceWidget(experiments_);
     pages_->addWidget(workspace_);
     pages_->addWidget(makeResults());
-    auto *analysis = new QWidget;
-    auto *al = pageLayout(analysis);
-    al->addWidget(heading(QStringLiteral("Анализ")));
-    auto *later = new QLabel(QStringLiteral("Сравнение реализаций и графики доступны в следующей итерации."));
-    later->setWordWrap(true);
-    al->addWidget(later);
-    al->addStretch();
-    pages_->addWidget(analysis);
+    analysis_ = new RunAnalysisWidget;
+    pages_->addWidget(analysis_);
     pages_->addWidget(makeSystem());
     pages_->addWidget(makeEnvironment());
     pages_->addWidget(makeSettings());
@@ -589,6 +584,7 @@ void MainWindow::refreshResults() {
         currentRow >= 0 && currentRow < shownResults_.size() ? shownResults_.at(currentRow).id : QString{};
     const auto &experiment = experiments_.current();
     shownResults_ = history_.list(experiment ? experiment->id : QString{}, &error);
+    analysis_->setRuns(shownResults_);
     historyScope_->setText(experiment ? QStringLiteral("Эксперимент «%1»").arg(experiment->name)
                                       : QStringLiteral("Все эксперименты"));
     historyError_->setText(error);

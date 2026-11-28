@@ -1,0 +1,80 @@
+#include "RunComparison.h"
+#include <QSet>
+#include <algorithm>
+#include <cmath>
+
+namespace pl {
+namespace {
+bool hasVerificationInEveryRepeat(const RunResult &result) {
+    const auto header = QStringLiteral("[Повтор ");
+    const auto check = QStringLiteral("verification=");
+    int currentRepeat = 0;
+    QSet<int> verified;
+    for (const auto &raw : result.standardOutput.split('\n')) {
+        const auto line = raw.trimmed();
+        if (line.startsWith(header) && line.endsWith(']')) {
+            currentRepeat = line.mid(header.size(), line.size() - header.size() - 1).toInt();
+        } else if (line.startsWith(check)) {
+            if (line.mid(check.size()) != "OK")
+                return false;
+            if (currentRepeat >= 1 && currentRepeat <= result.configuration.repetitions)
+                verified.insert(currentRepeat);
+        }
+    }
+    return verified.size() == result.configuration.repetitions;
+}
+
+bool hasKnownSystem(const SystemSnapshot &snapshot) {
+    return !snapshot.cpuModel.isEmpty() && !snapshot.architecture.isEmpty() && snapshot.logicalCores > 0 &&
+           !snapshot.osName.isEmpty() && !snapshot.osVersion.isEmpty();
+}
+} // namespace
+
+bool supportsComparison(Technology technology) {
+    return technology == Technology::Sequential || technology == Technology::OpenMP ||
+           technology == Technology::MPI || technology == Technology::CudaTranslator;
+}
+
+QString measurementIssue(const RunResult &result) {
+    if (!supportsComparison(result.technology))
+        return QStringLiteral("Технология недоступна для сравнения.");
+    if (result.status != ExecutionState::Completed || result.exitCode != 0)
+        return QStringLiteral("Запуск не завершён успешно.");
+    if (!result.representativeTimeMs || !std::isfinite(*result.representativeTimeMs) ||
+        *result.representativeTimeMs <= 0)
+        return QStringLiteral("Положительное измерение времени отсутствует.");
+    if (!result.configuration.hasValidRepetitions() ||
+        result.samples.size() != result.configuration.repetitions ||
+        std::any_of(result.samples.cbegin(), result.samples.cend(), [](const RunSample &sample) {
+            return sample.status != ExecutionState::Completed || !sample.executionTimeMs ||
+                   !std::isfinite(*sample.executionTimeMs) || *sample.executionTimeMs < 0;
+        }))
+        return QStringLiteral("Сохранённые измерения повторов неполны.");
+    if (!hasVerificationInEveryRepeat(result))
+        return QStringLiteral("Нет подтверждения корректности каждого повтора.");
+    return {};
+}
+
+QString comparisonIssue(const RunResult &reference, const RunResult &result) {
+    if (reference.experimentId.isEmpty() || reference.experimentId != result.experimentId)
+        return QStringLiteral("Записи относятся к разным экспериментам.");
+    const auto &base = reference.configuration;
+    const auto &configuration = result.configuration;
+    if (base.size != configuration.size || base.arguments != configuration.arguments)
+        return QStringLiteral("Различаются N или аргументы запуска.");
+    if (base.repetitions != configuration.repetitions)
+        return QStringLiteral("Различается число повторов.");
+    if (base.environment != configuration.environment)
+        return QStringLiteral("Различаются среды выполнения.");
+    const auto &left = reference.snapshot;
+    const auto &right = result.snapshot;
+    if (!hasKnownSystem(left) || !hasKnownSystem(right) || reference.compilerVersion.isEmpty() ||
+        result.compilerVersion.isEmpty())
+        return QStringLiteral("Недостаточно сведений о системе или компиляторе.");
+    if (left.cpuModel != right.cpuModel || left.logicalCores != right.logicalCores ||
+        left.architecture != right.architecture || left.osName != right.osName ||
+        left.osVersion != right.osVersion || reference.compilerVersion != result.compilerVersion)
+        return QStringLiteral("Различаются система или версия GCC.");
+    return {};
+}
+} // namespace pl

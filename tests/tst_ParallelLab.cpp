@@ -6,10 +6,12 @@
 #include "services/EnvironmentService.h"
 #include "services/ExecutionService.h"
 #include "services/ExperimentService.h"
+#include "services/RunComparison.h"
 #include "services/RunHistoryService.h"
 #include "services/RunSeriesService.h"
 #include "storage/DatabaseManager.h"
 #include "ui/MainWindow.h"
+#include "ui/analysis/RunAnalysisWidget.h"
 #include "ui/experiments/ExperimentDialog.h"
 #include "ui/workspace/RunSeriesDialog.h"
 #include "ui/workspace/WorkspaceWidget.h"
@@ -155,6 +157,32 @@ DialogObservation exerciseFileDialog(QWidget *button, const std::function<void(Q
 qint64 catalogChanges(const Fixture &fixture) {
     QSqlQuery query(fixture.db.database());
     return query.exec("SELECT total_changes()") && query.next() ? query.value(0).toLongLong() : -1;
+}
+
+RunResult comparisonRecord(Technology technology, double milliseconds) {
+    RunResult run;
+    run.id = newId();
+    run.experimentId = "comparison-experiment";
+    run.experimentName = QStringLiteral("Расчёт матриц");
+    run.technology = technology;
+    run.createdAt = QDateTime::currentDateTimeUtc();
+    run.configuration.size = 128;
+    run.compilerVersion = "GCC fixture";
+    run.snapshot.cpuModel = "CPU fixture";
+    run.snapshot.osName = "OS fixture";
+    run.snapshot.osVersion = "fixture version";
+    run.snapshot.architecture = "fixture architecture";
+    run.snapshot.logicalCores = 4;
+    run.exitCode = 0;
+    run.status = ExecutionState::Completed;
+    run.representativeTimeMs = milliseconds;
+    run.samples.append({1, milliseconds, milliseconds, ExecutionState::Completed, 0});
+    run.standardOutput = QStringLiteral("\n[Повтор 1]\nverification=OK\n");
+    if (technology == Technology::OpenMP)
+        run.configuration.openMpThreads = 2;
+    if (technology == Technology::MPI)
+        run.configuration.mpiProcesses = 2;
+    return run;
 }
 } // namespace
 
@@ -1758,6 +1786,60 @@ int main() {
         QFile original(QDir(stored.first().sourceDirectory).filePath("src/sequential/main.cpp"));
         QVERIFY(original.open(QIODevice::ReadOnly));
         QCOMPARE(QString::fromUtf8(original.readAll()), originalCode);
+    }
+    void comparisonUsesSavedConditionsAndWarnsAboutUnsupportedMeasurements() {
+        const auto sequential = comparisonRecord(Technology::Sequential, 12.0);
+        auto openMp = comparisonRecord(Technology::OpenMP, 6.0);
+        auto mpi = comparisonRecord(Technology::MPI, 8.0);
+        mpi.configuration.size = 256;
+        auto cuda = comparisonRecord(Technology::CudaTranslator, 15.0);
+        cuda.standardOutput = QStringLiteral("\n[Повтор 1]\nрезультат программы\n");
+        auto failed = comparisonRecord(Technology::OpenMP, 1.0);
+        failed.status = ExecutionState::Failed;
+        failed.exitCode = 7;
+        failed.representativeTimeMs.reset();
+        QVERIFY(measurementIssue(sequential).isEmpty());
+        QVERIFY(measurementIssue(mpi).isEmpty());
+        QVERIFY(comparisonIssue(sequential, openMp).isEmpty());
+        QVERIFY(comparisonIssue(sequential, mpi).contains("N"));
+        QVERIFY(!measurementIssue(cuda).isEmpty());
+        QVERIFY(!measurementIssue(failed).isEmpty());
+        auto inconsistent = openMp;
+        inconsistent.configuration.size = sequential.configuration.size;
+        inconsistent.snapshot.cpuModel = "another CPU";
+        QVERIFY(!comparisonIssue(sequential, inconsistent).isEmpty());
+        inconsistent = openMp;
+        inconsistent.configuration.arguments = QStringList{"other input"};
+        QVERIFY(!comparisonIssue(sequential, inconsistent).isEmpty());
+        inconsistent = openMp;
+        inconsistent.configuration.repetitions = 2;
+        inconsistent.samples.append({2, 6.0, 6.0, ExecutionState::Completed, 0});
+        QVERIFY(!measurementIssue(inconsistent).isEmpty());
+        inconsistent.standardOutput += QStringLiteral("\n[Повтор 2]\nverification=OK\n");
+        QVERIFY(measurementIssue(inconsistent).isEmpty());
+
+        RunAnalysisWidget widget;
+        widget.setRuns({sequential, openMp, mpi, cuda, failed});
+        widget.show();
+        auto *available = widget.findChild<QTableWidget *>("analysisAvailableRuns");
+        auto *comparison = widget.findChild<QTableWidget *>("analysisComparison");
+        auto *conditions = widget.findChild<QLabel *>("analysisConditions");
+        QVERIFY(available && comparison && conditions);
+        QCOMPARE(available->rowCount(), 5);
+        QCOMPARE(comparison->rowCount(), 0);
+        for (int row = 0; row < available->rowCount(); ++row)
+            available->item(row, 0)->setCheckState(Qt::Checked);
+        QCOMPARE(comparison->rowCount(), 5);
+        QCOMPARE(comparison->item(1, 3)->text(), QString("6.000"));
+        QCOMPARE(comparison->item(1, 4)->text(), QStringLiteral("Сопоставимы"));
+        QVERIFY(comparison->item(2, 4)->text().contains("N"));
+        QCOMPARE(comparison->item(3, 0)->text(), technologyName(Technology::CudaTranslator));
+        QCOMPARE(comparison->item(3, 1)->text(), QString("CPU"));
+        QVERIFY(comparison->item(3, 4)->text().contains(QStringLiteral("подтверждения")));
+        QCOMPARE(comparison->item(4, 3)->text(), QStringLiteral("—"));
+        comparison->selectRow(3);
+        QVERIFY(conditions->text().contains(QStringLiteral("виртуальные"), Qt::CaseInsensitive));
+        QVERIFY(conditions->text().contains("N = 128"));
     }
     void historyFollowsExperimentAndShowsSeriesModeAndMissingTime() {
         if (!compiler_.available)

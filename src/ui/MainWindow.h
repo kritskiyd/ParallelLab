@@ -15,6 +15,7 @@ class QPlainTextEdit;
 class QLineEdit;
 class QPushButton;
 namespace pl {
+class RunAnalysisWidget;
 class WorkspaceWidget;
 class MainWindow : public QMainWindow {
     Q_OBJECT
@@ -59,6 +60,7 @@ class MainWindow : public QMainWindow {
     QSettings &settings_;
     ExperimentFilePicker filePicker_;
     WorkspaceWidget *workspace_;
+    RunAnalysisWidget *analysis_;
     QListWidget *navigation_;
     QStackedWidget *pages_;
     QComboBox *selector_;
