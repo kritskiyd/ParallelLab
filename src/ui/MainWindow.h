@@ -14,6 +14,7 @@ class QSettings;
 class QPlainTextEdit;
 class QLineEdit;
 class QPushButton;
+class QEvent;
 namespace pl {
 class RunAnalysisWidget;
 class WorkspaceWidget;
@@ -29,6 +30,7 @@ class MainWindow : public QMainWindow {
 
   protected:
     void closeEvent(QCloseEvent *event) override;
+    bool eventFilter(QObject *watched, QEvent *event) override;
 
   private:
     QWidget *makeDashboard();
@@ -43,6 +45,8 @@ class MainWindow : public QMainWindow {
     void closeExperiment();
     void chooseExperimentFile();
     void openExperiment(const QString &path);
+    void openExperimentFromTable(const QTableWidget *table, int row);
+    void openResultFromDashboard(int row);
     void run();
     void runSeries();
     bool confirmTrustedCode();
@@ -53,6 +57,7 @@ class MainWindow : public QMainWindow {
     void selectCurrentExperiment();
     void refreshResults();
     void fillExperiments(QTableWidget *table, const QVector<Experiment> &experiments);
+    void syncThemeSelector();
     ExperimentService &experiments_;
     EnvironmentService &environment_;
     ExecutionService &execution_;
@@ -65,9 +70,12 @@ class MainWindow : public QMainWindow {
     QListWidget *navigation_;
     QStackedWidget *pages_;
     QComboBox *selector_;
+    QComboBox *themeSelector_ = nullptr;
     QPushButton *openCurrent_;
     QLabel *context_, *experimentCount_, *runCount_, *availability_, *environmentInfo_, *systemInfo_;
     InspectionPanel *systemCards_, *environmentCards_;
+    QLabel *recentExperimentsEmpty_ = nullptr, *recentRunsEmpty_ = nullptr, *experimentsEmpty_ = nullptr;
+    QLabel *settingsWarningIcon_ = nullptr;
     QLabel *historyError_, *historyScope_, *historyEmpty_;
     QWidget *resultsPane_;
     QTableWidget *recentExperiments_, *experimentList_, *recentRuns_, *results_;
