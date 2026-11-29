@@ -2127,6 +2127,43 @@ int main() {
             ranks->setText("2");
             QVERIFY(series->isEnabled());
 
+            window->setPage(6);
+            auto *diagnostics = window->findChild<QLabel *>("environmentDiagnostics");
+            QVERIFY(diagnostics && diagnostics->isVisible());
+            auto *checkEnvironment = diagnostics->parentWidget()->findChild<QPushButton *>("primaryButton");
+            QVERIFY(checkEnvironment && checkEnvironment->isVisible() && checkEnvironment->isEnabled());
+            QTest::mouseClick(checkEnvironment, Qt::LeftButton);
+            QVERIFY(diagnostics->text().startsWith(QStringLiteral("Проверяются")));
+            QVERIFY(!run->isEnabled());
+            QTRY_VERIFY_WITH_TIMEOUT(!diagnostics->text().startsWith(QStringLiteral("Проверяются")), 60000);
+
+            const QString report = diagnostics->text();
+            const auto sections = report.split(QStringLiteral("\n\n"));
+            for (const QString &tool :
+                 {QStringLiteral("GCC / C++20"), QStringLiteral("OpenMP"), QStringLiteral("MPI Runtime"),
+                  QStringLiteral("CUDA-транслятор / CPU")}) {
+                const auto headline = tool + QStringLiteral(" — доступно\n");
+                const auto section =
+                    std::find_if(sections.cbegin(), sections.cend(),
+                                 [&](const QString &text) { return text.startsWith(headline); });
+                QVERIFY2(section != sections.cend(), qPrintable(report));
+                QVERIFY2(section->contains(QStringLiteral("\nПуть: ")) &&
+                             section->contains(QStringLiteral("\nВерсия: ")),
+                         qPrintable(*section));
+            }
+
+            window->setPage(2);
+            QVERIFY(workspace->isVisible());
+            QVERIFY(application.experiments()->current());
+            QCOMPARE(application.experiments()->current()->id, experimentId);
+            QCOMPARE(selector->currentData().toInt(), int(Technology::MPI));
+            const auto preservedConfiguration = workspace->configuration();
+            QCOMPARE(preservedConfiguration.size, 8);
+            QCOMPARE(preservedConfiguration.repetitions, 2);
+            QCOMPARE(preservedConfiguration.mpiProcesses.value_or(0), 2);
+            QVERIFY(run->isEnabled());
+            QVERIFY(series->isEnabled());
+
             QString finalStatus, dialogError;
             bool started = false;
             int plannedRows = 0;
