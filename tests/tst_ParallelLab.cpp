@@ -15,6 +15,8 @@
 #include "ui/analysis/RunAnalysisWidget.h"
 #include "ui/analysis/RunChartWidget.h"
 #include "ui/experiments/ExperimentDialog.h"
+#include "ui/theme/IconProvider.h"
+#include "ui/theme/ThemeManager.h"
 #include "ui/workspace/RunSeriesDialog.h"
 #include "ui/workspace/WorkspaceWidget.h"
 #include <QCheckBox>
@@ -213,10 +215,8 @@ class ParallelLabTests : public QObject {
     }
   private slots:
     void initTestCase() {
-        QApplication::setStyle("Fusion");
-        QFile style(":/styles/light.qss");
-        QVERIFY(style.open(QIODevice::ReadOnly));
-        qApp->setStyleSheet(QString::fromUtf8(style.readAll()));
+        ThemeManager::apply(ThemeMode::Dark);
+        QVERIFY(!qApp->styleSheet().isEmpty());
         QStandardPaths::setTestModeEnabled(true);
         qRegisterMetaType<RunResult>();
         qRegisterMetaType<ProcessOutcome>();
@@ -236,6 +236,28 @@ class ParallelLabTests : public QObject {
         QVERIFY2(fixture_->initialize(), qPrintable(fixture_->error));
     }
     void cleanup() { fixture_.reset(); }
+    void themeResolvesStylesAndRetintsSvgIcons() {
+        const auto previous = ThemeManager::mode();
+        const auto restore = qScopeGuard([&] { ThemeManager::apply(previous); });
+        ThemeManager::apply(ThemeMode::Dark);
+        QCOMPARE(ThemeManager::color(ThemeRole::Background), QColor("#101010"));
+        QCOMPARE(ThemeManager::color(ThemeRole::Accent), QColor("#76B900"));
+        QCOMPARE(ThemeManager::color(ThemeRole::OnAccent), QColor(Qt::black));
+        QVERIFY(!qApp->styleSheet().contains("{{"));
+        const auto icon = IconProvider::icon(IconName::Workspace);
+        const auto dark = icon.pixmap(QSize(18, 18), 2.0);
+        QVERIFY(!dark.isNull());
+        QCOMPARE(dark.size(), QSize(36, 36));
+        QCOMPARE(dark.devicePixelRatio(), 2.0);
+
+        ThemeManager::apply(ThemeMode::Light);
+        QCOMPARE(ThemeManager::mode(), ThemeMode::Light);
+        QVERIFY(!qApp->styleSheet().isEmpty());
+        QVERIFY(!qApp->styleSheet().contains("{{"));
+        const auto light = icon.pixmap(QSize(18, 18), 2.0);
+        QCOMPARE(light.size(), dark.size());
+        QVERIFY(light.toImage() != dark.toImage());
+    }
     void createExperiment() {
         QVERIFY2(fixture_->create(), qPrintable(fixture_->error));
         const auto &e = *fixture_->service->current();

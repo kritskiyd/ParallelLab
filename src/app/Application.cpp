@@ -11,9 +11,9 @@
 #include "storage/ExperimentRepository.h"
 #include "storage/RunRepository.h"
 #include "ui/MainWindow.h"
+#include "ui/theme/ThemeManager.h"
 #include <QApplication>
 #include <QDir>
-#include <QFile>
 #include <QLoggingCategory>
 #include <QSettings>
 #include <QStandardPaths>
@@ -48,10 +48,9 @@ bool Application::initialize(const QString &dataDirectory, const QString &compil
     execution_->addBackend(std::make_unique<CudaCpuBackend>());
     history_ = std::make_unique<RunHistoryService>(*runRepository_);
     system_ = std::make_unique<SystemInfoService>();
-    QApplication::setStyle("Fusion");
-    QFile qss(":/styles/light.qss");
-    if (qss.open(QIODevice::ReadOnly))
-        qApp->setStyleSheet(QString::fromUtf8(qss.readAll()));
+    const ThemeMode themeMode =
+        ThemeManager::modeFromKey(settings_->value("appearance/theme", "dark").toString());
+    ThemeManager::apply(themeMode);
     window_ = std::make_unique<MainWindow>(*experiments_, *environment_, *execution_, *history_, *system_,
                                            *settings_);
     if (settings_->contains("geometry"))

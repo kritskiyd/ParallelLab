@@ -1,6 +1,37 @@
 <RCC>
   <qresource prefix="/">
-    <file>styles/light.qss</file>
+    <file>styles/theme.qss</file>
+    <file>icons/home.svg</file>
+    <file>icons/experiments.svg</file>
+    <file>icons/workspace.svg</file>
+    <file>icons/results.svg</file>
+    <file>icons/analysis.svg</file>
+    <file>icons/system.svg</file>
+    <file>icons/environment.svg</file>
+    <file>icons/settings.svg</file>
+    <file>icons/add.svg</file>
+    <file>icons/open.svg</file>
+    <file>icons/save.svg</file>
+    <file>icons/play.svg</file>
+    <file>icons/stop.svg</file>
+    <file>icons/compile.svg</file>
+    <file>icons/clear.svg</file>
+    <file>icons/check.svg</file>
+    <file>icons/warning.svg</file>
+    <file>icons/chevron-down.svg</file>
+    <file>icons/close.svg</file>
+    <file>icons/folder.svg</file>
+    <file>icons/code.svg</file>
+    <file>icons/ui/chevron-down-light.svg</file>
+    <file>icons/ui/chevron-down-dark.svg</file>
+    <file>icons/ui/chevron-down-disabled.svg</file>
+    <file>icons/ui/chevron-up-light.svg</file>
+    <file>icons/ui/chevron-up-dark.svg</file>
+    <file>icons/ui/chevron-up-disabled.svg</file>
+    <file>icons/ui/close-light.svg</file>
+    <file>icons/ui/close-dark.svg</file>
+    <file>icons/ui/close-accent.svg</file>
+    <file>icons/ui/check-black.svg</file>
     <file>examples/matrix_multiplication/sequential.cpp</file>
     <file>cuda-cpu/parallellab_cuda_cpu.h</file>
     <file alias="defaults.json">../config/defaults.json</file>

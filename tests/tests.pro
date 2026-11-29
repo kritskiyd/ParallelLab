@@ -1,4 +1,4 @@
-QT += core gui widgets sql concurrent testlib
+QT += core gui widgets svg sql concurrent testlib
 CONFIG += c++20 testcase console warn_on
 CONFIG -= app_bundle
 TEMPLATE = app

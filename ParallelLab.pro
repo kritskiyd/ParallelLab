@@ -1,4 +1,4 @@
-QT += core gui widgets sql concurrent
+QT += core gui widgets svg sql concurrent
 !versionAtLeast(QT_VERSION, 6.8.0): error("Qt 6.8 or newer is required")
 CONFIG += c++20 warn_on
 TEMPLATE = app

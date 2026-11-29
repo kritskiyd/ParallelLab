@@ -10,6 +10,7 @@ RUN apt-get update \
         g++ \
         make \
         qt6-base-dev \
+        qt6-svg-dev \
         qmake6 \
         qt6-base-dev-tools \
         qt6-qpa-plugins \
