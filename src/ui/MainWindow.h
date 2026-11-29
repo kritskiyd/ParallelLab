@@ -17,6 +17,7 @@ class QPushButton;
 namespace pl {
 class RunAnalysisWidget;
 class WorkspaceWidget;
+class InspectionPanel;
 class MainWindow : public QMainWindow {
     Q_OBJECT
   public:
@@ -66,7 +67,9 @@ class MainWindow : public QMainWindow {
     QComboBox *selector_;
     QPushButton *openCurrent_;
     QLabel *context_, *experimentCount_, *runCount_, *availability_, *environmentInfo_, *systemInfo_;
+    InspectionPanel *systemCards_, *environmentCards_;
     QLabel *historyError_, *historyScope_, *historyEmpty_;
+    QWidget *resultsPane_;
     QTableWidget *recentExperiments_, *experimentList_, *recentRuns_, *results_;
     QTableWidget *samplesTable_;
     QPlainTextEdit *resultDetails_;

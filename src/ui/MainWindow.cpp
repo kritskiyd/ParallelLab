@@ -1,6 +1,9 @@
 #include "MainWindow.h"
 #include "analysis/RunAnalysisWidget.h"
 #include "experiments/ExperimentDialog.h"
+#include "inspection/InspectionPanel.h"
+#include "theme/IconProvider.h"
+#include "theme/ThemeManager.h"
 #include "workspace/RunSamplesTable.h"
 #include "workspace/RunSeriesDialog.h"
 #include "workspace/WorkspaceWidget.h"
@@ -25,6 +28,7 @@
 #include <QStandardPaths>
 #include <QStatusBar>
 #include <QStyle>
+#include <QStyledItemDelegate>
 #include <QTableWidget>
 #include <QVBoxLayout>
 namespace pl {
@@ -40,25 +44,29 @@ QString pickExperimentManifest(QWidget *parent, const QString &directory) {
 }
 
 constexpr int experimentPathRole = Qt::UserRole + 1;
+QString knownValue(const QString &value) {
+    return value.isEmpty() ? QStringLiteral("Неизвестно") : value;
+}
+QString memoryText(const SystemSnapshot &snapshot) {
+    return snapshot.ramBytes
+               ? QString::number(*snapshot.ramBytes / 1073741824.0, 'f', 1) + QStringLiteral(" ГиБ")
+               : QStringLiteral("Неизвестно");
+}
 QStringList systemLines(const SystemSnapshot &snapshot) {
     const auto unknown = QStringLiteral("Неизвестно");
-    const auto visible = [&](const QString &value) { return value.isEmpty() ? unknown : value; };
-    const auto memory = snapshot.ramBytes ? QString::number(*snapshot.ramBytes / 1073741824.0, 'f', 1) +
-                                                QStringLiteral(" ГиБ")
-                                          : unknown;
     const auto nvidia = !snapshot.nvidiaGpuDetected   ? unknown
                         : *snapshot.nvidiaGpuDetected ? QStringLiteral("Обнаружен")
                                                       : QStringLiteral("Не обнаружен");
-    return {QStringLiteral("Процессор: ") + visible(snapshot.cpuModel),
+    return {QStringLiteral("Процессор: ") + knownValue(snapshot.cpuModel),
             QStringLiteral("Физических ядер: ") +
                 (snapshot.physicalCores ? QString::number(*snapshot.physicalCores) : unknown),
             QStringLiteral("Логических ядер: ") +
                 (snapshot.logicalCores > 0 ? QString::number(snapshot.logicalCores) : unknown),
-            QStringLiteral("Оперативная память: ") + memory,
-            QStringLiteral("ОС: ") + visible(snapshot.osName),
-            QStringLiteral("Ядро ОС: ") + visible(snapshot.osVersion),
-            QStringLiteral("Архитектура: ") + visible(snapshot.architecture),
-            QStringLiteral("GPU: ") + visible(snapshot.gpuModel),
+            QStringLiteral("Оперативная память: ") + memoryText(snapshot),
+            QStringLiteral("ОС: ") + knownValue(snapshot.osName),
+            QStringLiteral("Ядро ОС: ") + knownValue(snapshot.osVersion),
+            QStringLiteral("Архитектура: ") + knownValue(snapshot.architecture),
+            QStringLiteral("GPU: ") + knownValue(snapshot.gpuModel),
             QStringLiteral("NVIDIA GPU: ") + nvidia};
 }
 class EmptyTable final : public QTableWidget {
@@ -73,6 +81,26 @@ class EmptyTable final : public QTableWidget {
             painter.setPen(QColor("#617080"));
             painter.drawText(viewport()->rect(), Qt::AlignCenter, QStringLiteral("Записей пока нет"));
         }
+    }
+};
+class RunStatusDelegate final : public QStyledItemDelegate {
+  public:
+    using QStyledItemDelegate::QStyledItemDelegate;
+
+  protected:
+    void initStyleOption(QStyleOptionViewItem *option, const QModelIndex &index) const override {
+        QStyledItemDelegate::initStyleOption(option, index);
+        if (!index.data(Qt::UserRole).isValid())
+            return;
+        const auto state = static_cast<ExecutionState>(index.data(Qt::UserRole).toInt());
+        auto role = ThemeRole::TextSecondary;
+        if (state == ExecutionState::Completed)
+            role = ThemeRole::Success;
+        else if (state == ExecutionState::Failed || state == ExecutionState::TimedOut)
+            role = ThemeRole::Error;
+        else if (state == ExecutionState::Cancelled)
+            role = ThemeRole::Warning;
+        option->palette.setColor(QPalette::Text, ThemeManager::color(role));
     }
 };
 QLabel *heading(const QString &text) {
@@ -104,6 +132,13 @@ QVBoxLayout *pageLayout(QWidget *page) {
     l->setContentsMargins(24, 22, 24, 22);
     l->setSpacing(14);
     return l;
+}
+QScrollArea *inspectionPage(QWidget *content) {
+    auto *scroll = new QScrollArea;
+    scroll->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+    scroll->setWidgetResizable(true);
+    scroll->setWidget(content);
+    return scroll;
 }
 void cell(QTableWidget *t, int row, int column, const QString &text) {
     t->setItem(row, column, new QTableWidgetItem(text));
@@ -317,28 +352,57 @@ QWidget *MainWindow::makeResults() {
     historyError_->setWordWrap(true);
     historyError_->hide();
     layout->addWidget(historyError_);
-    historyEmpty_ = new QLabel(QStringLiteral("Сохранённых запусков пока нет."));
+    historyEmpty_ = new QLabel(
+        QStringLiteral("Сохранённых запусков пока нет. Выполните программу или серию в рабочей области."));
     historyEmpty_->setObjectName("historyEmpty");
+    historyEmpty_->setWordWrap(true);
+    historyEmpty_->setProperty("panel", true);
+    historyEmpty_->setContentsMargins(ThemeManager::Space16, ThemeManager::Space16, ThemeManager::Space16,
+                                      ThemeManager::Space16);
     layout->addWidget(historyEmpty_);
     auto *splitter = new QSplitter(Qt::Vertical);
+    splitter->setChildrenCollapsible(false);
+    resultsPane_ = splitter;
+    auto *historyPanel = new QFrame;
+    historyPanel->setProperty("panel", true);
+    auto *historyLayout = new QVBoxLayout(historyPanel);
+    historyLayout->addWidget(section(QStringLiteral("История запусков")));
     results_ = table({QStringLiteral("Дата"), QStringLiteral("Эксперимент"), QStringLiteral("Технология"),
                       QStringLiteral("Статус"), QStringLiteral("Медиана, мс"), QStringLiteral("Повторы"),
                       QStringLiteral("Код"), QStringLiteral("Режим"), QStringLiteral("Серия")});
     results_->setObjectName("resultsTable");
+    results_->verticalHeader()->setDefaultSectionSize(32);
+    results_->setItemDelegateForColumn(3, new RunStatusDelegate(results_));
+    results_->horizontalHeader()->setSectionResizeMode(2, QHeaderView::Stretch);
+    results_->horizontalHeader()->setStretchLastSection(false);
+    historyLayout->addWidget(results_, 1);
+
+    auto *detailsSplitter = new QSplitter(Qt::Horizontal);
+    detailsSplitter->setChildrenCollapsible(false);
+    auto *detailsPanel = new QFrame;
+    detailsPanel->setProperty("panel", true);
+    auto *detailsLayout = new QVBoxLayout(detailsPanel);
+    detailsLayout->addWidget(section(QStringLiteral("Подробности запуска")));
     resultDetails_ = new QPlainTextEdit;
     resultDetails_->setObjectName("resultDetails");
     resultDetails_->setReadOnly(true);
-    samplesTable_ =
-        table({QStringLiteral("Повтор"), QStringLiteral("Статус"), QStringLiteral("Код выхода"),
-               QStringLiteral("Время измерения, мс"), QStringLiteral("Длительность процесса, мс")});
+    detailsLayout->addWidget(resultDetails_, 1);
+    detailsSplitter->addWidget(detailsPanel);
+
+    samplesTable_ = table({QStringLiteral("Повтор"), QStringLiteral("Статус"), QStringLiteral("Код"),
+                           QStringLiteral("Замер, мс"), QStringLiteral("Процесс, мс")});
     samplesTable_->setObjectName("samplesTable");
     samplesTable_->setAccessibleName(QStringLiteral("Измерения выбранного запуска"));
-    splitter->addWidget(results_);
-    splitter->addWidget(resultDetails_);
-    splitter->addWidget(samplesTable_);
-    splitter->setSizes({230, 270, 150});
+    samplesTable_->horizontalHeader()->setSectionResizeMode(QHeaderView::Stretch);
+    samplesTable_->verticalHeader()->setDefaultSectionSize(32);
+    detailsSplitter->addWidget(samplesTable_);
+    detailsSplitter->setSizes({560, 430});
+    splitter->addWidget(historyPanel);
+    splitter->addWidget(detailsSplitter);
+    splitter->setSizes({230, 360});
     samplesTable_->hide();
-    layout->addWidget(splitter);
+    layout->addWidget(splitter, 1);
+    layout->addStretch(0);
     connect(results_, &QTableWidget::itemSelectionChanged, this, [this] {
         const int row = results_->currentRow();
         if (row < 0 || row >= shownResults_.size() || results_->selectedItems().isEmpty()) {
@@ -417,12 +481,21 @@ QWidget *MainWindow::makeResults() {
 QWidget *MainWindow::makeEnvironment() {
     auto *page = new QWidget;
     auto *layout = pageLayout(page);
-    layout->addWidget(heading(QStringLiteral("Окружение")));
-    auto *check = new QPushButton(QStringLiteral("Проверить окружение"));
+    auto *header = new QHBoxLayout;
+    header->addWidget(heading(QStringLiteral("Окружение")), 1);
+    auto *check = new QPushButton(IconProvider::icon(IconName::Check, ThemeRole::OnAccent),
+                                  QStringLiteral("Проверить окружение"));
     check->setObjectName("primaryButton");
-    layout->addWidget(check, 0, Qt::AlignLeft);
+    header->addWidget(check);
+    layout->addLayout(header);
     connect(check, &QPushButton::clicked, this,
             [this] { environment_.check(settings_.value("compilerPath").toString()); });
+    environmentCards_ =
+        new InspectionPanel({QStringLiteral("GCC / C++20"), QStringLiteral("OpenMP"),
+                             QStringLiteral("MPI Runtime"), QStringLiteral("CUDA-транслятор / CPU")});
+    environmentCards_->setObjectName("environmentCards");
+    layout->addWidget(environmentCards_);
+    layout->addWidget(section(QStringLiteral("Подробная диагностика")));
     environmentInfo_ = new QLabel;
     environmentInfo_->setObjectName("environmentDiagnostics");
     environmentInfo_->setTextFormat(Qt::PlainText);
@@ -430,12 +503,18 @@ QWidget *MainWindow::makeEnvironment() {
     environmentInfo_->setWordWrap(true);
     layout->addWidget(environmentInfo_);
     layout->addStretch();
-    return page;
+    return inspectionPage(page);
 }
 QWidget *MainWindow::makeSystem() {
     auto *page = new QWidget;
     auto *layout = pageLayout(page);
     layout->addWidget(heading(QStringLiteral("Характеристики системы")));
+    systemCards_ =
+        new InspectionPanel({QStringLiteral("Процессор"), QStringLiteral("Оперативная память"),
+                             QStringLiteral("Операционная система"), QStringLiteral("Графический адаптер")});
+    systemCards_->setObjectName("systemCards");
+    layout->addWidget(systemCards_);
+    layout->addWidget(section(QStringLiteral("Сведения об оборудовании и системе")));
     systemInfo_ = new QLabel;
     systemInfo_->setObjectName("systemInfo");
     systemInfo_->setTextFormat(Qt::PlainText);
@@ -443,7 +522,7 @@ QWidget *MainWindow::makeSystem() {
     systemInfo_->setTextInteractionFlags(Qt::TextSelectableByMouse);
     layout->addWidget(systemInfo_);
     layout->addStretch();
-    return page;
+    return inspectionPage(page);
 }
 QWidget *MainWindow::makeSettings() {
     auto *page = new QWidget;
@@ -523,10 +602,39 @@ void MainWindow::refresh() {
     refreshExperimentSelector(list);
     refreshContext();
     refreshResults();
-    systemInfo_->setText(systemLines(system_.capture()).join("\n\n"));
+    const auto snapshot = system_.capture();
+    systemInfo_->setText(systemLines(snapshot).join('\n'));
+    const auto topology = snapshot.logicalCores > 0
+                              ? QStringLiteral("Логических ядер: %1").arg(snapshot.logicalCores)
+                              : QString{};
+    systemCards_->setReading(0, knownValue(snapshot.cpuModel), topology);
+    systemCards_->setReading(1, memoryText(snapshot), {});
+    systemCards_->setReading(2, knownValue(snapshot.osName), snapshot.architecture);
+    systemCards_->setReading(3, knownValue(snapshot.gpuModel), {});
 }
 void MainWindow::refreshEnvironment() {
     const auto &c = environment_.toolchain();
+    const bool checking = environment_.checking();
+    const auto setTool = [&](int index, bool available, const QString &path, const QString &version,
+                             bool missingBuildTools = false) {
+        using State = InspectionPanel::State;
+        if (checking) {
+            environmentCards_->setReading(index, QStringLiteral("Проверяется"), {}, State::Checking);
+        } else if (c.diagnostic.isEmpty()) {
+            environmentCards_->setReading(index, QStringLiteral("Не проверено"), {});
+        } else if (available) {
+            environmentCards_->setReading(index, QStringLiteral("Доступно"), version, State::Available);
+        } else if (path.isEmpty() || missingBuildTools) {
+            environmentCards_->setReading(index, QStringLiteral("Не настроено"), {}, State::Missing);
+        } else {
+            environmentCards_->setReading(index, QStringLiteral("Обнаружена ошибка"), {}, State::Error);
+        }
+    };
+    setTool(0, c.available, c.compilerPath, c.compilerVersion);
+    setTool(1, c.openMp.available, c.openMp.path, c.openMp.version);
+    setTool(2, c.mpi.available && c.hasMpiBuildTools(), c.mpi.path, c.mpi.version,
+            c.mpi.available && !c.hasMpiBuildTools());
+    setTool(3, c.cudaCpu.available, c.cudaCpu.path, c.cudaCpu.version);
     availability_->setText(
         environment_.checking()
             ? QStringLiteral("Проверка окружения…")
@@ -590,6 +698,7 @@ void MainWindow::refreshResults() {
     historyError_->setText(error);
     historyError_->setVisible(!error.isEmpty());
     historyEmpty_->setVisible(error.isEmpty() && shownResults_.isEmpty());
+    resultsPane_->setVisible(!shownResults_.isEmpty());
     if (!error.isEmpty())
         statusBar()->showMessage(error);
     results_->setRowCount(shownResults_.size());
@@ -603,6 +712,7 @@ void MainWindow::refreshResults() {
         cell(results_, row, 1, r.experimentName);
         cell(results_, row, 2, technologyName(r.technology));
         cell(results_, row, 3, stateName(r.status));
+        results_->item(row, 3)->setData(Qt::UserRole, int(r.status));
         cell(results_, row, 4, timeText(r));
         cell(results_, row, 5, QString::number(r.samples.size()));
         cell(results_, row, 6, QString::number(r.exitCode));

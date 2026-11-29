@@ -10,3 +10,5 @@ HEADERS += $$PWD/analysis/RunAnalysisWidget.h
 SOURCES += $$PWD/analysis/RunAnalysisWidget.cpp
 HEADERS += $$PWD/analysis/RunChartWidget.h
 SOURCES += $$PWD/analysis/RunChartWidget.cpp
+HEADERS += $$PWD/inspection/InspectionPanel.h
+SOURCES += $$PWD/inspection/InspectionPanel.cpp
