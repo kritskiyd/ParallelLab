@@ -4,6 +4,7 @@
 
 class QComboBox;
 class QLabel;
+class QScrollArea;
 class QTableWidget;
 
 namespace pl {
@@ -33,8 +34,9 @@ class RunAnalysisWidget : public QWidget {
     QTableWidget *available_, *comparison_;
     QComboBox *baseline_;
     QComboBox *horizontalAxis_, *verticalAxis_;
-    QLabel *prompt_, *conditions_;
-    QLabel *legend_, *pointCount_;
+    QLabel *prompt_, *comparisonEmpty_, *conditions_;
+    QScrollArea *conditionScroll_;
+    QLabel *pointCount_;
     RunChartWidget *chart_;
 };
 } // namespace pl

@@ -19,9 +19,13 @@ class RunChartWidget : public QWidget {
 
   protected:
     void paintEvent(QPaintEvent *event) override;
+    void mouseMoveEvent(QMouseEvent *event) override;
+    void leaveEvent(QEvent *event) override;
 
   private:
     QString horizontalAxis_, verticalAxis_;
     QVector<RunPlotPoint> points_;
+    QVector<QPointF> markerPositions_;
+    int hoveredIndex_ = -1;
 };
 } // namespace pl

@@ -1,12 +1,16 @@
 #include "RunAnalysisWidget.h"
 #include "RunChartWidget.h"
 #include "services/RunComparison.h"
+#include "ui/theme/ThemeManager.h"
 #include <QComboBox>
+#include <QFrame>
 #include <QHBoxLayout>
 #include <QHeaderView>
 #include <QLabel>
+#include <QScrollArea>
 #include <QSet>
 #include <QSignalBlocker>
+#include <QSplitter>
 #include <QTabWidget>
 #include <QTableWidget>
 #include <QVBoxLayout>
@@ -25,6 +29,9 @@ QTableWidget *runTable(const QStringList &headers, const QString &name) {
     table->setSelectionBehavior(QAbstractItemView::SelectRows);
     table->setSelectionMode(QAbstractItemView::SingleSelection);
     table->setAlternatingRowColors(true);
+    table->setShowGrid(false);
+    table->setWordWrap(false);
+    table->verticalHeader()->setDefaultSectionSize(30);
     table->horizontalHeader()->setSectionResizeMode(QHeaderView::ResizeToContents);
     table->horizontalHeader()->setStretchLastSection(true);
     table->verticalHeader()->hide();
@@ -51,25 +58,41 @@ QString parametersText(const RunResult &run) {
 
 RunAnalysisWidget::RunAnalysisWidget(QWidget *parent) : QWidget(parent) {
     auto *layout = new QVBoxLayout(this);
-    layout->setContentsMargins(24, 22, 24, 22);
-    layout->setSpacing(12);
+    layout->setContentsMargins(ThemeManager::Space24, ThemeManager::Space16, ThemeManager::Space24,
+                               ThemeManager::Space16);
+    layout->setSpacing(ThemeManager::Space12);
     auto *title = new QLabel(QStringLiteral("Анализ"));
     title->setObjectName("pageTitle");
     layout->addWidget(title);
 
+    auto *splitter = new QSplitter(Qt::Vertical);
+    splitter->setChildrenCollapsible(false);
+    auto *selectionPanel = new QFrame;
+    selectionPanel->setProperty("panel", true);
+    auto *selectionLayout = new QVBoxLayout(selectionPanel);
+    selectionLayout->setContentsMargins(ThemeManager::Space12, ThemeManager::Space12,
+                                        ThemeManager::Space12, ThemeManager::Space12);
+    auto *selectionTitle = new QLabel(QStringLiteral("Запуски для сравнения"));
+    selectionTitle->setObjectName("sectionTitle");
+    selectionLayout->addWidget(selectionTitle);
     prompt_ = new QLabel;
     prompt_->setObjectName("analysisPrompt");
+    prompt_->setProperty("muted", true);
     prompt_->setWordWrap(true);
-    layout->addWidget(prompt_);
+    selectionLayout->addWidget(prompt_);
     available_ = runTable({QStringLiteral("Выбрать"), QStringLiteral("Дата"), QStringLiteral("Технология"),
                            QStringLiteral("Режим"), QStringLiteral("Размер N"), QStringLiteral("Медиана, мс"),
                            QStringLiteral("Статус")},
                           QStringLiteral("Сохранённые запуски для анализа"));
     available_->setObjectName("analysisAvailableRuns");
-    layout->addWidget(available_, 1);
+    available_->horizontalHeader()->setStretchLastSection(false);
+    available_->horizontalHeader()->setSectionResizeMode(2, QHeaderView::Stretch);
+    available_->setMinimumHeight(70);
+    selectionLayout->addWidget(available_, 1);
     auto *method = new QLabel(QStringLiteral("Медиана времени процесса от запуска до завершения, мс"));
     method->setWordWrap(true);
-    layout->addWidget(method);
+    method->setObjectName("mutedLabel");
+    selectionLayout->addWidget(method);
     auto *baselineRow = new QHBoxLayout;
     auto *baselineLabel = new QLabel(QStringLiteral("База Sequential C++"));
     baseline_ = new QComboBox;
@@ -80,9 +103,10 @@ RunAnalysisWidget::RunAnalysisWidget(QWidget *parent) : QWidget(parent) {
     baselineRow->addWidget(baselineLabel);
     baselineRow->addWidget(baseline_, 1);
     auto *formula = new QLabel(QStringLiteral("S = Tseq / Tpar · E = S / p × 100%"));
-    formula->setWordWrap(true);
+    formula->setProperty("muted", true);
     baselineRow->addWidget(formula);
-    layout->addLayout(baselineRow);
+    selectionLayout->addLayout(baselineRow);
+    splitter->addWidget(selectionPanel);
     comparison_ =
         runTable({QStringLiteral("Технология"), QStringLiteral("Режим"), QStringLiteral("Параметры"),
                   QStringLiteral("Время, мс"), QStringLiteral("Сопоставимость"),
@@ -95,6 +119,11 @@ RunAnalysisWidget::RunAnalysisWidget(QWidget *parent) : QWidget(parent) {
     tabs->setObjectName("analysisTabs");
     auto *tablePage = new QWidget;
     auto *tableLayout = new QVBoxLayout(tablePage);
+    comparisonEmpty_ = new QLabel(QStringLiteral("Выберите запуски выше, чтобы увидеть результаты сравнения."));
+    comparisonEmpty_->setProperty("muted", true);
+    comparisonEmpty_->setAlignment(Qt::AlignCenter);
+    comparisonEmpty_->setWordWrap(true);
+    tableLayout->addWidget(comparisonEmpty_, 1);
     tableLayout->addWidget(comparison_, 1);
 
     conditions_ = new QLabel;
@@ -102,7 +131,12 @@ RunAnalysisWidget::RunAnalysisWidget(QWidget *parent) : QWidget(parent) {
     conditions_->setTextFormat(Qt::PlainText);
     conditions_->setTextInteractionFlags(Qt::TextSelectableByMouse | Qt::TextSelectableByKeyboard);
     conditions_->setWordWrap(true);
-    tableLayout->addWidget(conditions_);
+    conditionScroll_ = new QScrollArea;
+    conditionScroll_->setWidgetResizable(true);
+    conditionScroll_->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+    conditionScroll_->setMaximumHeight(104);
+    conditionScroll_->setWidget(conditions_);
+    tableLayout->addWidget(conditionScroll_, 0);
     tabs->addTab(tablePage, QStringLiteral("Таблица"));
 
     auto *chartPage = new QWidget;
@@ -130,17 +164,16 @@ RunAnalysisWidget::RunAnalysisWidget(QWidget *parent) : QWidget(parent) {
     chartLayout->addLayout(axisRow);
     chart_ = new RunChartWidget;
     chartLayout->addWidget(chart_, 1);
-    legend_ = new QLabel;
-    legend_->setObjectName("analysisLegend");
-    legend_->setAccessibleName(QStringLiteral("Легенда графика"));
-    legend_->setWordWrap(true);
-    chartLayout->addWidget(legend_);
     pointCount_ = new QLabel;
     pointCount_->setObjectName("analysisPointCount");
     pointCount_->setWordWrap(true);
     chartLayout->addWidget(pointCount_);
     tabs->addTab(chartPage, QStringLiteral("График"));
-    layout->addWidget(tabs, 2);
+    splitter->addWidget(tabs);
+    splitter->setStretchFactor(0, 1);
+    splitter->setStretchFactor(1, 2);
+    splitter->setSizes({320, 380});
+    layout->addWidget(splitter, 1);
     connect(available_, &QTableWidget::itemChanged, this, [this] { updateSelection(); });
     connect(baseline_, &QComboBox::currentIndexChanged, this, [this] { updateSelection(); });
     connect(comparison_, &QTableWidget::itemSelectionChanged, this, [this] { showConditions(); });
@@ -214,6 +247,9 @@ void RunAnalysisWidget::updateSelection() {
         reference = baseline;
     prompt_->setText(runs_.isEmpty() ? QStringLiteral("В истории пока нет запусков для анализа.")
                                      : QStringLiteral("Отметьте сохранённые запуски для сравнения."));
+    available_->setVisible(!runs_.isEmpty());
+    comparisonEmpty_->setVisible(selected_.isEmpty());
+    comparison_->setVisible(!selected_.isEmpty());
     const QSignalBlocker block(comparison_);
     comparison_->setRowCount(selected_.size());
     plotRows_.clear();
@@ -287,13 +323,13 @@ void RunAnalysisWidget::updateChart() {
         QStringLiteral("Точек: %1 из %2 выбранных запусков").arg(points.size()).arg(plotRows_.size()));
     pointCount_->setVisible(!plotRows_.isEmpty());
     chart_->setData(horizontalAxis_->currentText(), verticalAxis_->currentText(), std::move(points));
-    legend_->setText(chart_->legend());
-    legend_->setVisible(!legend_->text().isEmpty());
 }
 
 void RunAnalysisWidget::showConditions() {
     const auto row = comparison_->currentRow();
-    if (row < 0 || row >= selected_.size()) {
+    const bool hasSelection = row >= 0 && row < selected_.size();
+    conditionScroll_->setVisible(hasSelection);
+    if (!hasSelection) {
         conditions_->clear();
         return;
     }

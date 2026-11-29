@@ -1,4 +1,4 @@
-# ParallelLab UI Design System
+# Дизайн-система ParallelLab
 
 Фундамент инженерного интерфейса ParallelLab на базе Qt 6 Widgets (`Fusion`), единой системы токенов (`pl::ThemeManager`), параметризованного QSS-шаблона (`:/styles/theme.qss`) и векторных иконок `QtSvg` (`pl::IconProvider`).
 
@@ -168,10 +168,23 @@ enum class IconName {
 - **Оболочка и навигация**: `sidebar`, `brand`, `sidebarMuted`, `experimentSelector`, `navigation`, `experimentContext`
 - **Главная / Эксперименты / Результаты / Система / Окружение**: `primaryButton`, `statistic`, `availability`, `browseExperimentButton`, `experimentList`, `historyScope`, `errorLabel`, `historyEmpty`, `resultsTable`, `resultDetails`, `samplesTable`, `environmentDiagnostics`, `systemInfo`
 - **Рабочая область**: `workspacePage`, `emptyWorkspace`, `openFromEmptyWorkspaceButton`, `closeExperimentButton`, `runSeriesButton`, `cudaPreviewButton`, `stopButton`, `runButton`, `compileButton`, `implementationSelector`, `fileTree`, `editorTabs`, `runSettings`, `runTechnology`, `problemSize`, `repetitionCount`, `openMpThreads`, `mpiProcesses`, `overrideCudaLaunch`, `cudaGridX/Y/Z`, `cudaBlockX/Y/Z`, `runArguments`, `consoleTabs`, `console`, `errorConsole`, `codeEditor`, `cudaTranslationDialog`, `cudaTranslationOrigin`, `translatedCode`
-- **Анализ и диалоги**: `analysisPrompt`, `analysisAvailableRuns`, `analysisBaseline`, `analysisComparison`, `analysisTabs`, `analysisConditions`, `analysisHorizontalAxis`, `analysisVerticalAxis`, `analysisChart`, `analysisLegend`, `analysisPointCount`, `experimentName`, `runSeriesDialog`, `seriesImplementations`, `seriesParameter`, `seriesValues`, `seriesTotal`, `seriesPlan`, `seriesSamples`, `seriesSummary`, `seriesProgress`, `startSeriesButton`, `cancelSeriesButton`
+- **Анализ и диалоги**: `analysisPrompt`, `analysisAvailableRuns`, `analysisBaseline`, `analysisComparison`, `analysisTabs`, `analysisConditions`, `analysisHorizontalAxis`, `analysisVerticalAxis`, `analysisChart`, `analysisPointCount`, `experimentName`, `runSeriesDialog`, `seriesImplementations`, `seriesParameter`, `seriesValues`, `seriesTotal`, `seriesPlan`, `seriesSamples`, `seriesSummary`, `seriesProgress`, `startSeriesButton`, `cancelSeriesButton`
 
 ## 6. Зависимости сборки (`QtSvg`)
 
 - `ParallelLab.pro`: `QT += core gui widgets svg sql concurrent`
 - `tests/tests.pro`: `QT += core gui widgets svg sql concurrent testlib`
 - `docker/Dockerfile`: добавлен пакет `qt6-svg-dev`
+
+## 7. Рабочие сценарии
+
+- На обзоре счётчики, окружение и недавние записи берутся из текущего каталога и истории. В пустых блоках есть подсказки к первому действию. В панели навигации активный экран отмечен зелёной полосой и иконкой. Контекст эксперимента обновляется при переключении, редактировании и запуске.
+- В рабочей области сплиттеры меняют ширину дерева, редактора и параметров, а также высоту консоли. Прокрутка параметров оставляет поля CUDA доступными при малой высоте. «Компилировать» использует существующий backend с временным каталогом и переносит фокус вывода на вкладку «Сборка». «Запустить» выполняет программу и записывает результаты. Для обоих действий действуют проверка окружения и предупреждение о доверенном коде.
+- В анализе подписи, маркеры и штрихи различают Sequential C++, OpenMP, MPI и CUDA-транслятор на CPU. Легенда отражает видимые точки. Шкалы подписаны единицами измерения. Неповторяющиеся значения X соединяются прямыми линиями внутри одной технологии. Если для одного X есть несколько измерений, их показывают точками без выбора произвольного значения для линии.
+- Формы используют общие стили полей и кнопок. Системный выбор файла и каталога остаётся нативным. Сведения об окружении имеют явные подписи к состояниям и доступный для копирования подробный вывод.
+
+## 8. Визуальная проверка
+
+Снимки сняты с Windows EXE. В каталоге `build/ui-audit` папка `before` содержит исходные экраны, `after` и `after-light` — итоговые, `after-empty` — экраны пустого каталога. Для снимков с данными использован отдельный эксперимент по умножению матриц и история реальных запусков четырёх реализаций. Размеры в параметре `--capture-size` относятся к клиентской области в логических пикселях. Масштаб задаётся отдельно через `QT_SCALE_FACTOR`.
+
+Визуальные ориентиры: [NVIDIA App](https://www.nvidia.com/en-us/software/nvidia-app/), [Nsight Systems](https://developer.nvidia.com/blog/accelerating-data-center-and-hpc-performance-analysis-with-nvidia-nsight-systems/), [Nsight Graphics](https://developer.nvidia.com/nsight-graphics).
