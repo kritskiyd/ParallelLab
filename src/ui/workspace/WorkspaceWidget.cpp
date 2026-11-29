@@ -1,5 +1,7 @@
 #include "WorkspaceWidget.h"
 #include "execution/cuda/CudaCpuTranslator.h"
+#include "ui/theme/IconProvider.h"
+#include "ui/theme/ThemeManager.h"
 #include <QCheckBox>
 #include <QComboBox>
 #include <QCryptographicHash>
@@ -15,11 +17,11 @@
 #include <QMessageBox>
 #include <QProcess>
 #include <QPushButton>
+#include <QScrollArea>
 #include <QShortcut>
 #include <QSpinBox>
 #include <QSplitter>
 #include <QStackedWidget>
-#include <QStyle>
 #include <QTabWidget>
 #include <QTemporaryDir>
 #include <QTreeWidget>
@@ -27,6 +29,19 @@
 #include <QtConcurrentRun>
 #include <memory>
 namespace pl {
+namespace {
+QMessageBox::StandardButton confirmDraft(QWidget *parent, const QString &title, const QString &text) {
+    QMessageBox dialog(QMessageBox::Question, title, text,
+                       QMessageBox::Save | QMessageBox::Discard | QMessageBox::Cancel, parent);
+    dialog.button(QMessageBox::Save)->setText(QStringLiteral("Сохранить"));
+    dialog.button(QMessageBox::Discard)->setText(QStringLiteral("Не сохранять"));
+    dialog.button(QMessageBox::Cancel)->setText(QStringLiteral("Отмена"));
+    dialog.setDefaultButton(QMessageBox::Save);
+    dialog.setEscapeButton(QMessageBox::Cancel);
+    return static_cast<QMessageBox::StandardButton>(dialog.exec());
+}
+} // namespace
+
 WorkspaceWidget::WorkspaceWidget(ExperimentService &experiments, QWidget *parent)
     : QWidget(parent), experiments_(experiments) {
     setObjectName("workspacePage");
@@ -50,11 +65,12 @@ WorkspaceWidget::WorkspaceWidget(ExperimentService &experiments, QWidget *parent
     emptyLayout->addWidget(emptyHint);
     auto *actions = new QHBoxLayout;
     actions->addStretch();
-    auto *create = new QPushButton(QStringLiteral("Новый эксперимент"));
+    auto *create = new QPushButton(IconProvider::icon(IconName::Add, ThemeRole::OnAccent),
+                                   QStringLiteral("Новый эксперимент"));
     create->setObjectName("primaryButton");
     connect(create, &QPushButton::clicked, this, &WorkspaceWidget::createExperimentRequested);
     actions->addWidget(create);
-    auto *open = new QPushButton(QStringLiteral("Открыть эксперимент"));
+    auto *open = new QPushButton(IconProvider::icon(IconName::Open), QStringLiteral("Открыть эксперимент"));
     open->setObjectName("openFromEmptyWorkspaceButton");
     connect(open, &QPushButton::clicked, this, &WorkspaceWidget::openExperimentRequested);
     actions->addWidget(open);
@@ -66,37 +82,50 @@ WorkspaceWidget::WorkspaceWidget(ExperimentService &experiments, QWidget *parent
     editorPage_ = new QWidget;
     content_->addWidget(editorPage_);
     auto *layout = new QVBoxLayout(editorPage_);
-    layout->setContentsMargins(16, 12, 16, 12);
-    auto *toolbar = new QHBoxLayout;
+    layout->setContentsMargins(ThemeManager::Space16, ThemeManager::Space12, ThemeManager::Space16,
+                               ThemeManager::Space8);
+    layout->setSpacing(ThemeManager::Space8);
+    auto *header = new QHBoxLayout;
+    header->setSpacing(ThemeManager::Space8);
     title_ = new QLabel;
     title_->setTextFormat(Qt::PlainText);
-    title_->setObjectName("sectionTitle");
+    title_->setObjectName("pageTitle");
     title_->setMinimumWidth(0);
     title_->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
-    toolbar->addWidget(title_, 1);
-    auto *save =
-        new QPushButton(style()->standardIcon(QStyle::SP_DialogSaveButton), QStringLiteral("Сохранить"));
+    header->addWidget(title_, 1);
+    auto *save = new QPushButton(IconProvider::icon(IconName::Save), QStringLiteral("Сохранить"));
     save->setToolTip(QStringLiteral("Сохранить все исходники (Ctrl+S)"));
     connect(save, &QPushButton::clicked, this, [this] { saveAll(); });
-    toolbar->addWidget(save);
-    auto *closeExperiment = new QPushButton(QStringLiteral("Закрыть эксперимент"));
+    header->addWidget(save);
+    auto *closeExperiment =
+        new QPushButton(IconProvider::icon(IconName::Close), QStringLiteral("Закрыть эксперимент"));
     closeExperiment->setObjectName("closeExperimentButton");
     connect(closeExperiment, &QPushButton::clicked, this, &WorkspaceWidget::closeExperimentRequested);
-    toolbar->addWidget(closeExperiment);
-    batch_ = new QPushButton(QStringLiteral("Серия"));
+    header->addWidget(closeExperiment);
+    layout->addLayout(header);
+
+    auto *toolbar = new QHBoxLayout;
+    toolbar->setSpacing(ThemeManager::Space8);
+    batch_ = new QPushButton(IconProvider::icon(IconName::Experiments), QStringLiteral("Серия"));
     batch_->setObjectName("runSeriesButton");
     connect(batch_, &QPushButton::clicked, this, &WorkspaceWidget::seriesRequested);
     toolbar->addWidget(batch_);
-    cudaPreview_ = new QPushButton(QStringLiteral("Сгенерировать C++17"));
+    cudaPreview_ = new QPushButton(IconProvider::icon(IconName::Code), QStringLiteral("Сгенерировать C++17"));
     cudaPreview_->setObjectName("cudaPreviewButton");
     connect(cudaPreview_, &QPushButton::clicked, this, &WorkspaceWidget::previewCudaTranslation);
     toolbar->addWidget(cudaPreview_);
-    stop_ = new QPushButton(style()->standardIcon(QStyle::SP_MediaStop), QStringLiteral("Остановить"));
+    toolbar->addStretch();
+    stop_ = new QPushButton(IconProvider::icon(IconName::Stop, ThemeRole::Error), QStringLiteral("Остановить"));
     stop_->setObjectName("stopButton");
     stop_->setEnabled(false);
     toolbar->addWidget(stop_);
     connect(stop_, &QPushButton::clicked, this, &WorkspaceWidget::stopRequested);
-    run_ = new QPushButton(style()->standardIcon(QStyle::SP_MediaPlay), QStringLiteral("Запустить"));
+    compile_ = new QPushButton(IconProvider::icon(IconName::Compile), QStringLiteral("Компилировать"));
+    compile_->setObjectName("compileButton");
+    compile_->setToolTip(QStringLiteral("Собрать текущую реализацию без выполнения программы"));
+    connect(compile_, &QPushButton::clicked, this, &WorkspaceWidget::compileRequested);
+    toolbar->addWidget(compile_);
+    run_ = new QPushButton(IconProvider::icon(IconName::Play, ThemeRole::OnAccent), QStringLiteral("Запустить"));
     run_->setObjectName("runButton");
     run_->setEnabled(false);
     toolbar->addWidget(run_);
@@ -104,14 +133,19 @@ WorkspaceWidget::WorkspaceWidget(ExperimentService &experiments, QWidget *parent
     layout->addLayout(toolbar);
     auto *vertical = new QSplitter(Qt::Vertical);
     auto *horizontal = new QSplitter(Qt::Horizontal);
+    vertical->setChildrenCollapsible(false);
+    horizontal->setChildrenCollapsible(false);
     auto *sources = new QWidget;
-    sources->setMinimumWidth(150);
+    sources->setMinimumWidth(168);
     sources->setMaximumWidth(320);
     auto *sourceLayout = new QVBoxLayout(sources);
     sourceLayout->setContentsMargins(0, 0, 0, 0);
+    sourceLayout->setSpacing(ThemeManager::Space8);
     technologies_ = new QComboBox;
     technologies_->setObjectName("implementationSelector");
     technologies_->setAccessibleName(QStringLiteral("Реализация эксперимента"));
+    technologies_->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
+    technologies_->setMinimumContentsLength(14);
     for (auto technology :
          {Technology::Sequential, Technology::OpenMP, Technology::MPI, Technology::CudaTranslator})
         technologies_->addItem(technologyName(technology), static_cast<int>(technology));
@@ -127,7 +161,7 @@ WorkspaceWidget::WorkspaceWidget(ExperimentService &experiments, QWidget *parent
     editors_->setObjectName("editorTabs");
     editors_->setDocumentMode(true);
     editors_->setTabsClosable(true);
-    editors_->setMinimumWidth(300);
+    editors_->setMinimumWidth(260);
     connect(files_, &QTreeWidget::itemActivated, this, [this](QTreeWidgetItem *item, int) {
         const auto path = item->data(0, Qt::UserRole).toString();
         if (!path.isEmpty())
@@ -136,10 +170,8 @@ WorkspaceWidget::WorkspaceWidget(ExperimentService &experiments, QWidget *parent
     connect(editors_, &QTabWidget::tabCloseRequested, this, [this](int index) {
         auto *editor = qobject_cast<CodeEditor *>(editors_->widget(index));
         if (editor->document()->isModified()) {
-            const auto answer =
-                QMessageBox::question(this, QStringLiteral("Несохранённый файл"),
-                                      QStringLiteral("Сохранить изменения перед закрытием?"),
-                                      QMessageBox::Save | QMessageBox::Discard | QMessageBox::Cancel);
+            const auto answer = confirmDraft(this, QStringLiteral("Несохранённый файл"),
+                                             QStringLiteral("Сохранить изменения перед закрытием?"));
             if (answer == QMessageBox::Cancel)
                 return;
             if (answer == QMessageBox::Save && !saveEditor(*editor))
@@ -152,14 +184,17 @@ WorkspaceWidget::WorkspaceWidget(ExperimentService &experiments, QWidget *parent
     });
     auto *settings = new QWidget;
     settings->setObjectName("runSettings");
-    settings->setMinimumWidth(210);
-    settings->setMaximumWidth(290);
     auto *right = new QVBoxLayout(settings);
+    right->setContentsMargins(ThemeManager::Space12, ThemeManager::Space12, ThemeManager::Space12,
+                              ThemeManager::Space12);
+    right->setSpacing(ThemeManager::Space8);
     auto *heading = new QLabel(QStringLiteral("Параметры запуска"));
     heading->setObjectName("sectionTitle");
     right->addWidget(heading);
     auto *form = new QFormLayout;
     runForm_ = form;
+    form->setVerticalSpacing(ThemeManager::Space4);
+    form->setFieldGrowthPolicy(QFormLayout::AllNonFixedFieldsGrow);
     form->setRowWrapPolicy(QFormLayout::WrapAllRows);
     technologyLabel_ = new QLabel;
     technologyLabel_->setObjectName("runTechnology");
@@ -257,20 +292,24 @@ WorkspaceWidget::WorkspaceWidget(ExperimentService &experiments, QWidget *parent
     right->addStretch();
     horizontal->addWidget(sources);
     horizontal->addWidget(editors_);
-    horizontal->addWidget(settings);
+    auto *settingsScroll = new QScrollArea;
+    settingsScroll->setObjectName("runSettingsScroll");
+    settingsScroll->setWidgetResizable(true);
+    settingsScroll->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+    settingsScroll->setMinimumWidth(224);
+    settingsScroll->setMaximumWidth(310);
+    settingsScroll->setWidget(settings);
+    horizontal->addWidget(settingsScroll);
     horizontal->setStretchFactor(1, 1);
-    horizontal->setSizes({175, 650, 230});
+    horizontal->setSizes({198, 650, 254});
     auto *consolePanel = new QWidget;
     auto *consoleLayout = new QVBoxLayout(consolePanel);
     consoleLayout->setContentsMargins(0, 0, 0, 0);
-    auto *clearRow = new QHBoxLayout;
-    clearRow->addStretch();
-    auto *clear =
-        new QPushButton(style()->standardIcon(QStyle::SP_DialogResetButton), QStringLiteral("Очистить"));
-    clearRow->addWidget(clear);
-    consoleLayout->addLayout(clearRow);
+    auto *clear = new QPushButton(IconProvider::icon(IconName::Clear), QStringLiteral("Очистить"));
+    clear->setToolTip(QStringLiteral("Очистить вывод всех вкладок"));
     consoleTabs_ = new QTabWidget;
     consoleTabs_->setObjectName("consoleTabs");
+    consoleTabs_->setCornerWidget(clear, Qt::TopRightCorner);
     for (const QString &name : {QStringLiteral("Консоль"), QStringLiteral("Ошибки"), QStringLiteral("Сборка"),
                                 QStringLiteral("Результаты")}) {
         auto *console = new QPlainTextEdit;
@@ -401,8 +440,10 @@ void WorkspaceWidget::showImplementation(const std::optional<QString> &firstSour
         return;
     }
     auto *group = new QTreeWidgetItem(files_, {technologyName(technology_)});
+    group->setIcon(0, IconProvider::icon(IconName::Folder));
     for (const auto &relative : implementation->sourceFiles) {
         auto *item = new QTreeWidgetItem(group, {QFileInfo(relative).fileName()});
+        item->setIcon(0, IconProvider::icon(IconName::Code));
         item->setData(0, Qt::UserRole, relative);
         item->setToolTip(0, relative);
     }
@@ -568,9 +609,8 @@ void WorkspaceWidget::previewCudaTranslation() {
 bool WorkspaceWidget::confirmLeave() {
     if (!hasChanges())
         return true;
-    const auto answer = QMessageBox::question(this, QStringLiteral("Несохранённые изменения"),
-                                              QStringLiteral("Сохранить исходные файлы?"),
-                                              QMessageBox::Save | QMessageBox::Discard | QMessageBox::Cancel);
+    const auto answer = confirmDraft(this, QStringLiteral("Несохранённые изменения"),
+                                     QStringLiteral("Сохранить исходные файлы?"));
     return answer == QMessageBox::Save ? saveAll() : answer == QMessageBox::Discard;
 }
 RunConfiguration WorkspaceWidget::configuration() const {
@@ -620,6 +660,7 @@ void WorkspaceWidget::updateRunAvailability() {
     cudaDimensionsError_->setVisible(cudaSelected && !validParallelism);
     run_->setEnabled(!busy && backendAvailable_ && selectedImplementation() && parameters.hasValidSize() &&
                      parameters.hasValidRepetitions() && validParallelism);
+    compile_->setEnabled(run_->isEnabled() && !translating_);
     batch_->setEnabled(!busy && !translating_ && experiments_.current().has_value());
 }
 void WorkspaceWidget::appendOutput(const QString &text, int channel) {
@@ -667,6 +708,7 @@ void WorkspaceWidget::setExecutionState(ExecutionState state, bool available) {
     if (state == ExecutionState::Failed || state == ExecutionState::TimedOut)
         consoleTabs_->setCurrentIndex(1);
 }
+void WorkspaceWidget::showBuildLog() { consoleTabs_->setCurrentIndex(2); }
 void WorkspaceWidget::showResult(const RunResult &result) {
     if (result.samples.isEmpty() && result.status != ExecutionState::Completed)
         consoleTabs_->setCurrentIndex(2);

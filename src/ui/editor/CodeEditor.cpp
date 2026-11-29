@@ -1,21 +1,21 @@
 #include "CodeEditor.h"
-#include <QFontDatabase>
+#include "ui/theme/ThemeManager.h"
 #include <QKeyEvent>
 #include <QPainter>
 #include <QScrollBar>
 #include <QTextBlock>
 namespace pl {
 LineNumberArea::LineNumberArea(CodeEditor *editor) : QWidget(editor), editor_(editor) {}
+QSize LineNumberArea::sizeHint() const {
+    return {editor_->numberAreaWidth(), 0};
+}
 void LineNumberArea::paintEvent(QPaintEvent *event) {
     editor_->paintNumbers(event);
 }
-CodeEditor::CodeEditor(QWidget *parent) : QPlainTextEdit(parent), numbers_(new LineNumberArea(this)) {
-    auto font = QFontDatabase::systemFont(QFontDatabase::FixedFont);
-    font.setPointSize(10);
-    setFont(font);
+CodeEditor::CodeEditor(QWidget *parent)
+    : QPlainTextEdit(parent), numbers_(new LineNumberArea(this)),
+      highlighter_(new CppSyntaxHighlighter(document())) {
     setLineWrapMode(QPlainTextEdit::NoWrap);
-    setTabStopDistance(fontMetrics().horizontalAdvance(' ') * 4);
-    new CppSyntaxHighlighter(document());
     connect(this, &QPlainTextEdit::blockCountChanged, this, [this] { updateMargins(); });
     connect(this, &QPlainTextEdit::updateRequest, this, [this](const QRect &rect, int dy) {
         if (dy)
@@ -25,21 +25,39 @@ CodeEditor::CodeEditor(QWidget *parent) : QPlainTextEdit(parent), numbers_(new L
         if (rect.contains(viewport()->rect()))
             updateMargins();
     });
-    connect(this, &QPlainTextEdit::cursorPositionChanged, this, [this] {
-        QTextEdit::ExtraSelection selection;
-        selection.format.setBackground(QColor("#eef4fc"));
-        selection.format.setProperty(QTextFormat::FullWidthSelection, true);
-        selection.cursor = textCursor();
-        selection.cursor.clearSelection();
-        setExtraSelections({selection});
-    });
-    updateMargins();
+    connect(this, &QPlainTextEdit::cursorPositionChanged, this, [this] { highlightCurrentLine(); });
+    connect(&ThemeManager::instance(), &ThemeManager::themeChanged, this, [this] { applyTheme(); });
+    applyTheme();
 }
 int CodeEditor::numberAreaWidth() const {
-    return 20 + fontMetrics().horizontalAdvance('9') * QString::number(blockCount()).size();
+    const int digits = qMax(2, QString::number(qMax(1, blockCount())).size());
+    return 18 + fontMetrics().horizontalAdvance(QLatin1Char('9')) * digits;
 }
 void CodeEditor::updateMargins() {
     setViewportMargins(numberAreaWidth(), 0, 0, 0);
+}
+void CodeEditor::highlightCurrentLine() {
+    QTextEdit::ExtraSelection selection;
+    selection.format.setBackground(ThemeManager::color(ThemeRole::EditorCurrentLine));
+    selection.format.setProperty(QTextFormat::FullWidthSelection, true);
+    selection.cursor = textCursor();
+    selection.cursor.clearSelection();
+    setExtraSelections({selection});
+    numbers_->update();
+}
+void CodeEditor::applyTheme() {
+    const QFont mono = ThemeManager::monoFont();
+    setFont(mono);
+    numbers_->setFont(mono);
+    setTabStopDistance(fontMetrics().horizontalAdvance(QLatin1Char(' ')) * 4);
+    updateMargins();
+    const QRect r = contentsRect();
+    numbers_->setGeometry(r.left(), r.top(), numberAreaWidth(), r.height());
+    highlightCurrentLine();
+    if (highlighter_)
+        highlighter_->updateTheme();
+    numbers_->update();
+    viewport()->update();
 }
 void CodeEditor::resizeEvent(QResizeEvent *e) {
     QPlainTextEdit::resizeEvent(e);
@@ -48,16 +66,22 @@ void CodeEditor::resizeEvent(QResizeEvent *e) {
 }
 void CodeEditor::paintNumbers(QPaintEvent *event) {
     QPainter p(numbers_);
-    p.fillRect(event->rect(), QColor("#f1f3f6"));
-    p.setPen(QColor("#687586"));
+    p.fillRect(event->rect(), ThemeManager::color(ThemeRole::EditorGutter));
+    p.setPen(ThemeManager::color(ThemeRole::Border));
+    p.drawLine(numbers_->width() - 1, event->rect().top(), numbers_->width() - 1, event->rect().bottom());
+    const QColor normalColor = ThemeManager::color(ThemeRole::EditorGutterText);
+    const QColor activeColor = ThemeManager::color(ThemeRole::TextPrimary);
+    const int currentBlock = textCursor().blockNumber();
     QTextBlock block = firstVisibleBlock();
     int number = block.blockNumber();
     int top = qRound(blockBoundingGeometry(block).translated(contentOffset()).top());
     while (block.isValid() && top <= event->rect().bottom()) {
         const int height = qRound(blockBoundingRect(block).height());
-        if (block.isVisible() && top + height >= event->rect().top())
-            p.drawText(0, top, numbers_->width() - 8, fontMetrics().height(), Qt::AlignRight,
+        if (block.isVisible() && top + height >= event->rect().top()) {
+            p.setPen(number == currentBlock ? activeColor : normalColor);
+            p.drawText(0, top, numbers_->width() - 8, fontMetrics().height(), Qt::AlignRight | Qt::AlignVCenter,
                        QString::number(number + 1));
+        }
         top += height;
         block = block.next();
         ++number;
@@ -78,23 +102,33 @@ void CodeEditor::keyPressEvent(QKeyEvent *e) {
     QPlainTextEdit::keyPressEvent(e);
 }
 CppSyntaxHighlighter::CppSyntaxHighlighter(QTextDocument *doc) : QSyntaxHighlighter(doc) {
-    auto add = [this](const QString &pattern, const QColor &color, bool bold = false) {
+    rebuildRules();
+}
+void CppSyntaxHighlighter::updateTheme() {
+    rebuildRules();
+    rehighlight();
+}
+void CppSyntaxHighlighter::rebuildRules() {
+    rules_.clear();
+    auto add = [this](const QString &pattern, ThemeRole role, bool bold = false) {
         QTextCharFormat f;
-        f.setForeground(color);
+        f.setForeground(ThemeManager::color(role));
         if (bold)
             f.setFontWeight(QFont::DemiBold);
         rules_.append({QRegularExpression(pattern), f});
     };
     add("\\b(auto|bool|break|case|catch|char|class|concept|const|constexpr|continue|default|delete|do|double|"
         "else|enum|false|float|for|if|int|long|namespace|new|nullptr|private|public|requires|return|short|"
-        "sizeof|static|struct|switch|template|this|throw|true|try|typename|unsigned|using|virtual|void|while)"
-        "\\b",
-        QColor("#7743a6"), true);
-    add("\\b(std|QString|vector|string|size_t)\\b", QColor("#126d85"));
-    add("\\b[0-9]+(?:\\.[0-9]+)?\\b", QColor("#a75512"));
-    add("^\\s*#\\s*\\w+.*", QColor("#246c9c"));
-    add("\"(?:[^\"\\\\]|\\\\.)*\"|'(?:[^'\\\\]|\\\\.)*'", QColor("#277246"));
-    comment_.setForeground(QColor("#73816f"));
+        "sizeof|static|struct|switch|template|this|throw|true|try|typename|unsigned|using|virtual|void|while|"
+        "__global__|__device__|__host__|__shared__)\\b",
+        ThemeRole::EditorKeyword, true);
+    add("\\b(std|QString|vector|string|size_t|int32_t|int64_t|uint32_t|uint64_t|dim3|threadIdx|blockIdx|"
+        "blockDim|gridDim)\\b",
+        ThemeRole::EditorType);
+    add("\\b(?:0[xX][0-9a-fA-F]+|[0-9]+(?:\\.[0-9]+)?[fFuUlL]*)\\b", ThemeRole::EditorNumber);
+    add("^\\s*#\\s*\\w+.*", ThemeRole::EditorPreprocessor);
+    add("\"(?:[^\"\\\\]|\\\\.)*\"|'(?:[^'\\\\]|\\\\.)*'", ThemeRole::EditorString);
+    comment_.setForeground(ThemeManager::color(ThemeRole::EditorComment));
 }
 void CppSyntaxHighlighter::highlightBlock(const QString &text) {
     for (const auto &rule : rules_) {

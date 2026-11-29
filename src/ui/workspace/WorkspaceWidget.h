@@ -28,12 +28,14 @@ class WorkspaceWidget : public QWidget {
     void appendOutput(const QString &text, int channel);
     void setExecutionState(ExecutionState state, bool available);
     void showResult(const RunResult &result);
+    void showBuildLog();
     void refresh(const std::optional<QString> &firstSourceText = std::nullopt);
   signals:
     void createExperimentRequested();
     void openExperimentRequested();
     void closeExperimentRequested();
     void runRequested();
+    void compileRequested();
     void seriesRequested();
     void stopRequested();
     void dirtyChanged();
@@ -78,7 +80,7 @@ class WorkspaceWidget : public QWidget {
     QLabel *title_, *status_, *technologyLabel_, *sizeError_, *repetitionsError_;
     QLabel *openMpThreadsError_, *mpiProcessesError_;
     QLabel *cudaDimensionsError_;
-    QPushButton *run_, *stop_, *batch_, *cudaPreview_;
+    QPushButton *run_, *compile_, *stop_, *batch_, *cudaPreview_;
     bool outputTruncated_ = false;
     bool backendAvailable_ = false;
     bool translating_ = false;

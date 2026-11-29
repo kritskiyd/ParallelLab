@@ -1,5 +1,6 @@
 #include "RunSeriesDialog.h"
 #include "RunSamplesTable.h"
+#include "ui/theme/IconProvider.h"
 #include <QComboBox>
 #include <QDialogButtonBox>
 #include <QFormLayout>
@@ -78,7 +79,11 @@ RunSeriesDialog::RunSeriesDialog(ExecutionService &execution, const Experiment &
     setWindowTitle(QStringLiteral("Серия запусков"));
     resize(820, 660);
     auto *layout = new QVBoxLayout(this);
+    layout->setContentsMargins(ThemeManager::Space16, ThemeManager::Space12, ThemeManager::Space16,
+                               ThemeManager::Space12);
+    layout->setSpacing(ThemeManager::Space8);
     auto *choose = new QLabel(QStringLiteral("Реализации"));
+    choose->setObjectName("sectionTitle");
     implementations_ = new QListWidget;
     implementations_->setObjectName("seriesImplementations");
     implementations_->setAccessibleName(choose->text());
@@ -97,6 +102,8 @@ RunSeriesDialog::RunSeriesDialog(ExecutionService &execution, const Experiment &
     layout->addWidget(implementations_);
 
     auto *parameters = new QFormLayout;
+    parameters->setHorizontalSpacing(ThemeManager::Space16);
+    parameters->setVerticalSpacing(ThemeManager::Space4);
     parameter_ = new QComboBox;
     parameter_->setObjectName("seriesParameter");
     parameter_->addItem(QStringLiteral("Без перебора"), int(SeriesParameter::Fixed));
@@ -126,8 +133,12 @@ RunSeriesDialog::RunSeriesDialog(ExecutionService &execution, const Experiment &
     table_->setSelectionBehavior(QAbstractItemView::SelectRows);
     table_->setSelectionMode(QAbstractItemView::SingleSelection);
     table_->setEditTriggers(QAbstractItemView::NoEditTriggers);
+    table_->setShowGrid(false);
+    table_->setAlternatingRowColors(true);
+    table_->verticalHeader()->setDefaultSectionSize(28);
     layout->addWidget(table_, 2);
     auto *repeatHeading = new QLabel(QStringLiteral("Повторы выбранной конфигурации"));
+    repeatHeading->setObjectName("sectionTitle");
     layout->addWidget(repeatHeading);
     repeatTable_ = new QTableWidget;
     repeatTable_->setObjectName("seriesSamples");
@@ -139,6 +150,9 @@ RunSeriesDialog::RunSeriesDialog(ExecutionService &execution, const Experiment &
     repeatTable_->horizontalHeader()->setSectionResizeMode(QHeaderView::ResizeToContents);
     repeatTable_->horizontalHeader()->setSectionResizeMode(1, QHeaderView::Stretch);
     repeatTable_->setEditTriggers(QAbstractItemView::NoEditTriggers);
+    repeatTable_->setShowGrid(false);
+    repeatTable_->setAlternatingRowColors(true);
+    repeatTable_->verticalHeader()->setDefaultSectionSize(28);
     layout->addWidget(repeatTable_, 1);
 
     summary_ = new QLabel;
@@ -161,9 +175,11 @@ RunSeriesDialog::RunSeriesDialog(ExecutionService &execution, const Experiment &
     auto *buttons = new QDialogButtonBox;
     start_ = buttons->addButton(QStringLiteral("Запустить серию"), QDialogButtonBox::AcceptRole);
     start_->setObjectName("startSeriesButton");
+    start_->setIcon(IconProvider::icon(IconName::Play, ThemeRole::OnAccent));
     start_->setDefault(true);
     cancel_ = buttons->addButton(QStringLiteral("Остановить серию"), QDialogButtonBox::ActionRole);
     cancel_->setObjectName("cancelSeriesButton");
+    cancel_->setIcon(IconProvider::icon(IconName::Stop));
     cancel_->hide();
     close_ = buttons->addButton(QStringLiteral("Закрыть"), QDialogButtonBox::RejectRole);
     layout->addWidget(buttons);

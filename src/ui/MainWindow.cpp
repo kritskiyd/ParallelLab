@@ -59,9 +59,7 @@ class SidebarNavigationDelegate final : public QStyledItemDelegate {
         const int width = option.rect.width() > 0 ? option.rect.width() : 204;
         const int headerHeight = headerHeightFor(index);
         const QString text = index.data(Qt::DisplayRole).toString();
-        QFont font = ThemeManager::baseFont();
-        font.setWeight(QFont::DemiBold);
-        const QFontMetrics fm(font);
+        const QFontMetrics fm(ThemeManager::baseFont());
         const int textWidth =
             qMax(80, width - (ItemLeftPadding + ThemeManager::IconSize + IconTextGap + ItemRightPadding));
         const QRect textBounds =
@@ -136,9 +134,7 @@ class SidebarNavigationDelegate final : public QStyledItemDelegate {
             icon.paint(painter, iconRect, Qt::AlignCenter, iconMode);
         }
 
-        QFont textFont = ThemeManager::baseFont();
-        textFont.setWeight(selected ? QFont::DemiBold : QFont::Normal);
-        painter->setFont(textFont);
+        painter->setFont(ThemeManager::baseFont());
         const QColor textColor = (selected || hovered)
                                      ? ThemeManager::colorForMode(ThemeRole::TextPrimary, ThemeMode::Dark)
                                      : ThemeManager::color(ThemeRole::SidebarText);
@@ -155,7 +151,7 @@ class SidebarNavigationDelegate final : public QStyledItemDelegate {
   private:
     static constexpr int ItemLeftPadding = 14;
     static constexpr int IconTextGap = 10;
-    static constexpr int ItemRightPadding = 10;
+    static constexpr int ItemRightPadding = 6;
 
     static int headerHeightFor(const QModelIndex &index) {
         const QString groupTitle = index.data(navGroupTitleRole).toString();
@@ -411,7 +407,9 @@ MainWindow::MainWindow(ExperimentService &experiments, EnvironmentService &envir
     connect(workspace_, &WorkspaceWidget::createExperimentRequested, this, &MainWindow::createExperiment);
     connect(workspace_, &WorkspaceWidget::openExperimentRequested, this, &MainWindow::chooseExperimentFile);
     connect(workspace_, &WorkspaceWidget::closeExperimentRequested, this, &MainWindow::closeExperiment);
-    connect(workspace_, &WorkspaceWidget::runRequested, this, &MainWindow::run);
+    connect(workspace_, &WorkspaceWidget::runRequested, this, [this] { run(false); });
+    connect(workspace_, &WorkspaceWidget::compileRequested, this, [this] { run(true); });
+    connect(&execution_, &ExecutionService::compilationFinished, workspace_, &WorkspaceWidget::showBuildLog);
     connect(workspace_, &WorkspaceWidget::seriesRequested, this, &MainWindow::runSeries);
     connect(workspace_, &WorkspaceWidget::stopRequested, &execution_, &ExecutionService::cancel);
     connect(&environment_, &EnvironmentService::changed, this, &MainWindow::refreshEnvironment);
@@ -529,8 +527,8 @@ QWidget *MainWindow::makeDashboard() {
     recentRunsEmpty_->setProperty("muted", true);
     recentRunsEmpty_->setWordWrap(true);
     recentRunsPanel->layout()->addWidget(recentRunsEmpty_);
-    recentRuns_ = table({QStringLiteral("Эксперимент"), QStringLiteral("Статус"), QStringLiteral("Время, мс"),
-                         QStringLiteral("Дата")});
+    recentRuns_ = table({QStringLiteral("Эксперимент"), QStringLiteral("Технология"), QStringLiteral("Статус"),
+                         QStringLiteral("Время, мс"), QStringLiteral("Дата")});
     recentRuns_->setAccessibleName(QStringLiteral("Последние запуски"));
     recentRuns_->setToolTip(QStringLiteral("Дважды нажмите или нажмите Enter, чтобы перейти к результатам"));
     recentRuns_->setVerticalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
@@ -539,6 +537,8 @@ QWidget *MainWindow::makeDashboard() {
     recentRuns_->horizontalHeader()->setSectionResizeMode(1, QHeaderView::ResizeToContents);
     recentRuns_->horizontalHeader()->setSectionResizeMode(2, QHeaderView::ResizeToContents);
     recentRuns_->horizontalHeader()->setSectionResizeMode(3, QHeaderView::ResizeToContents);
+    recentRuns_->horizontalHeader()->setSectionResizeMode(4, QHeaderView::ResizeToContents);
+    recentRuns_->setItemDelegateForColumn(2, new RunStatusDelegate(recentRuns_));
     recentRuns_->installEventFilter(this);
     recentRunsPanel->layout()->addWidget(recentRuns_);
     connect(recentRuns_, &QTableWidget::cellDoubleClicked, this,
@@ -646,7 +646,11 @@ QWidget *MainWindow::makeResults() {
                            QStringLiteral("Замер, мс"), QStringLiteral("Процесс, мс")});
     samplesTable_->setObjectName("samplesTable");
     samplesTable_->setAccessibleName(QStringLiteral("Измерения выбранного запуска"));
-    samplesTable_->horizontalHeader()->setSectionResizeMode(QHeaderView::Stretch);
+    auto *sampleColumns = samplesTable_->horizontalHeader();
+    sampleColumns->setStretchLastSection(false);
+    sampleColumns->setMinimumSectionSize(44);
+    sampleColumns->setSectionResizeMode(QHeaderView::ResizeToContents);
+    sampleColumns->setSectionResizeMode(1, QHeaderView::Stretch);
     samplesTable_->verticalHeader()->setDefaultSectionSize(32);
     detailsSplitter->addWidget(samplesTable_);
     detailsSplitter->setSizes({560, 430});
@@ -1070,9 +1074,11 @@ void MainWindow::refreshResults() {
     for (int row = 0; row < recentRuns_->rowCount(); ++row) {
         const auto &r = shownResults_[row];
         cell(recentRuns_, row, 0, r.experimentName);
-        cell(recentRuns_, row, 1, stateName(r.status));
-        cell(recentRuns_, row, 2, timeText(r));
-        cell(recentRuns_, row, 3, r.createdAt.toLocalTime().toString("dd.MM HH:mm"));
+        cell(recentRuns_, row, 1, technologyName(r.technology));
+        cell(recentRuns_, row, 2, stateName(r.status));
+        recentRuns_->item(row, 2)->setData(Qt::UserRole, int(r.status));
+        cell(recentRuns_, row, 3, timeText(r));
+        cell(recentRuns_, row, 4, r.createdAt.toLocalTime().toString("dd.MM HH:mm"));
     }
     recentRunsEmpty_->setText(
         experiment
@@ -1200,14 +1206,22 @@ bool MainWindow::confirmTrustedCode() {
     }
     return true;
 }
-void MainWindow::run() {
+void MainWindow::run(bool compileOnly) {
     if (!selectedImplementationAvailable() || !workspace_->hasValidRunParameters() ||
         !workspace_->saveAll() || !confirmTrustedCode())
         return;
     QString error;
-    if (!execution_.start(*experiments_.current(), workspace_->configuration(), environment_.toolchain(),
-                          &error, workspace_->selectedImplementation()->id))
-        QMessageBox::warning(this, QStringLiteral("Запуск"), error);
+    const auto &experiment = *experiments_.current();
+    const auto configuration = workspace_->configuration();
+    const auto &tools = environment_.toolchain();
+    const auto &implementation = workspace_->selectedImplementation()->id;
+    const bool started = compileOnly ? execution_.compile(experiment, configuration, tools, &error,
+                                                         implementation)
+                                     : execution_.start(experiment, configuration, tools, &error,
+                                                        implementation);
+    if (!started)
+        QMessageBox::warning(this, compileOnly ? QStringLiteral("Компиляция") : QStringLiteral("Запуск"),
+                             error);
 }
 void MainWindow::runSeries() {
     if (execution_.busy() || !experiments_.current())

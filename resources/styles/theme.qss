@@ -64,7 +64,7 @@ QComboBox#experimentSelector:hover {
 }
 
 QComboBox#experimentSelector:focus {
-    border-color: {{ACCENT}};
+    border-color: {{SIDEBAR_TEXT}};
 }
 
 QComboBox#experimentSelector::down-arrow {
@@ -82,34 +82,12 @@ QComboBox#experimentSelector QAbstractItemView {
     outline: 0;
 }
 
-QListWidget#navigation {
+QListWidget#navigation,
+QListWidget#navigation:focus {
     background-color: transparent;
     color: {{SIDEBAR_TEXT}};
-    border: none;
-    outline: 0;
-}
-
-QListWidget#navigation::item {
-    color: {{SIDEBAR_TEXT}};
-    padding: {{SPACE_8}}px {{SPACE_12}}px;
     border: 1px solid transparent;
-    border-radius: {{RADIUS}}px;
-}
-
-QListWidget#navigation::item:hover {
-    background-color: {{SIDEBAR_HOVER}};
-    color: #FFFFFF;
-}
-
-QListWidget#navigation::item:selected {
-    background-color: {{SIDEBAR_SELECTED}};
-    color: #FFFFFF;
-    border: 1px solid {{ACCENT}};
-    font-weight: 600;
-}
-
-QListWidget#navigation:focus::item:selected {
-    border: 1px solid {{ACCENT_HOVER}};
+    outline: 0;
 }
 
 QLabel#experimentContext {

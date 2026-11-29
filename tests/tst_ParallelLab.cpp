@@ -258,12 +258,92 @@ class ParallelLabTests : public QObject {
         QCOMPARE(light.size(), dark.size());
         QVERIFY(light.toImage() != dark.toImage());
     }
+    void themeSelectionPersistsAcrossApplicationRestart() {
+        const auto previous = ThemeManager::mode();
+        const auto restore = qScopeGuard([&] { ThemeManager::apply(previous); });
+        ThemeManager::apply(ThemeMode::Dark);
+        {
+            ExperimentWindow ui(*fixture_);
+            ui.window.show();
+            ui.window.setPage(7);
+            auto *selection = ui.window.findChild<QComboBox *>("themeSelector");
+            QVERIFY(selection && selection->isVisible());
+            QCOMPARE(selection->currentText(), QStringLiteral("Тёмная"));
+            const auto light = selection->findText(QStringLiteral("Светлая"));
+            QVERIFY(light >= 0);
+            selection->setFocus();
+            QTest::keyClick(selection, light > selection->currentIndex() ? Qt::Key_Down : Qt::Key_Up);
+            QCOMPARE(selection->currentText(), QStringLiteral("Светлая"));
+            QCOMPARE(ThemeManager::mode(), ThemeMode::Light);
+            ui.settings.sync();
+            QCOMPARE(ui.settings.value("appearance/theme").toString(), QString("light"));
+        }
+        ThemeManager::apply(ThemeMode::Dark);
+        Application reopened;
+        QVERIFY2(reopened.initialize(fixture_->temp.path(), {}, &fixture_->error),
+                 qPrintable(fixture_->error));
+        QCOMPARE(ThemeManager::mode(), ThemeMode::Light);
+    }
     void createExperiment() {
         QVERIFY2(fixture_->create(), qPrintable(fixture_->error));
         const auto &e = *fixture_->service->current();
         QVERIFY(QFileInfo::exists(QDir(e.directory).filePath("experiment.json")));
         QCOMPARE(e.implementations.size(), 1);
         QCOMPARE(fixture_->experiments.list().size(), 1);
+    }
+    void compileOnlyDoesNotPopulateRunHistory_data() {
+        QTest::addColumn<QString>("source");
+        QTest::addColumn<bool>("success");
+        QTest::newRow("success") << QString("int main() { return 7; }\n") << true;
+        QTest::newRow("compiler-error") << QString("#error invalid code\n") << false;
+    }
+    void compileOnlyDoesNotPopulateRunHistory() {
+        QFETCH(QString, source);
+        QFETCH(bool, success);
+        if (!compiler_.available)
+            QSKIP("GCC unavailable");
+        QVERIFY(fixture_->create());
+        QVERIFY2(fixture_->code(source), qPrintable(fixture_->error));
+        const auto experiment = *fixture_->service->current();
+        const QString runRoot = fixture_->temp.filePath("runs");
+        ExecutionService execution(fixture_->runs, runRoot, std::make_unique<SequentialBackend>());
+        QSignalSpy compiled(&execution, &ExecutionService::compilationFinished);
+        QSignalSpy states(&execution, &ExecutionService::stateChanged);
+        QSignalSpy finished(&execution, &ExecutionService::finished);
+        const RunConfiguration configuration;
+        QVERIFY2(execution.compile(experiment, configuration, compiler_, &fixture_->error,
+                                   experiment.implementations.first().id),
+                 qPrintable(fixture_->error));
+        QTRY_COMPARE_WITH_TIMEOUT(compiled.size(), 1, 35000);
+        QCOMPARE(execution.state(), success ? ExecutionState::Completed : ExecutionState::Failed);
+        QCOMPARE(states.size(), 2);
+        QCOMPARE(states.first().first().value<ExecutionState>(), ExecutionState::Compiling);
+        QVERIFY(finished.isEmpty());
+        QVERIFY(fixture_->runs.list(experiment.id).isEmpty());
+        QVERIFY(QDir(runRoot).entryList(QDir::AllEntries | QDir::NoDotAndDotDot).isEmpty());
+    }
+    void workspaceCompileButtonShowsBuildOutputOnly() {
+        if (!compiler_.available)
+            QSKIP("GCC unavailable");
+        QVERIFY(fixture_->create());
+        QVERIFY2(fixture_->code("int main() { return 7; }\n"), qPrintable(fixture_->error));
+        ExperimentWindow ui(*fixture_);
+        ui.settings.setValue("trustedCodeAccepted", true);
+        ui.window.show();
+        ui.window.setPage(2);
+        auto *compile = ui.window.findChild<QPushButton *>("compileButton");
+        auto *console = ui.window.findChild<QTabWidget *>("consoleTabs");
+        QVERIFY(compile && compile->isVisible() && console);
+        ui.environment.check(compiler_.compilerPath);
+        QTRY_VERIFY_WITH_TIMEOUT(compile->isEnabled(), 30000);
+        QSignalSpy completed(&ui.execution, &ExecutionService::compilationFinished);
+        QTest::mouseClick(compile, Qt::LeftButton);
+        QTRY_COMPARE_WITH_TIMEOUT(completed.size(), 1, 35000);
+        QCOMPARE(ui.execution.state(), ExecutionState::Completed);
+        QCOMPARE(console->currentIndex(), 2);
+        const auto *build = qobject_cast<QPlainTextEdit *>(console->currentWidget());
+        QVERIFY(build && build->toPlainText().contains(QStringLiteral("Код завершения компиляции: 0")));
+        QCOMPARE(ui.history.count(), 0);
     }
     void rejectEmptyName() {
         QVERIFY(!fixture_->service->create("  ", "", fixture_->temp.path(), &fixture_->error));

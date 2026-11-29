@@ -47,7 +47,7 @@ class MainWindow : public QMainWindow {
     void openExperiment(const QString &path);
     void openExperimentFromTable(const QTableWidget *table, int row);
     void openResultFromDashboard(int row);
-    void run();
+    void run(bool compileOnly);
     void runSeries();
     bool confirmTrustedCode();
     void refresh();

@@ -4,6 +4,7 @@
 #include "execution/ProcessRunner.h"
 #include "storage/RunRepository.h"
 #include <QStringConverter>
+#include <QTemporaryDir>
 #include <map>
 #include <memory>
 namespace pl {
@@ -19,6 +20,8 @@ class ExecutionService : public QObject {
     bool start(const Experiment &experiment, const RunConfiguration &configuration,
                const ToolchainConfiguration &toolchain, QString *error, const QString &implementationId = {},
                const QString &seriesId = {});
+    bool compile(const Experiment &experiment, const RunConfiguration &configuration,
+                 const ToolchainConfiguration &toolchain, QString *error, const QString &implementationId);
     bool busy() const { return state_ == ExecutionState::Compiling || state_ == ExecutionState::Running; }
     ExecutionState state() const { return state_; }
     void cancel();
@@ -28,9 +31,14 @@ class ExecutionService : public QObject {
     void repetitionStarted(const QString &seriesId, int repetitionIndex);
     void repetitionFinished(const QString &seriesId, const pl::RunSample &sample);
     void finished(const pl::RunResult &result);
+    void compilationFinished(pl::ExecutionState state);
     void storageError(const QString &message);
 
   private:
+    enum class Operation { Run, CompileOnly };
+    bool startOperation(const Experiment &experiment, const RunConfiguration &configuration,
+                        const ToolchainConfiguration &toolchain, QString *error,
+                        const QString &implementationId, const QString &seriesId, Operation operation);
     void processFinished(const ProcessOutcome &outcome);
     void runNext();
     void finish(ExecutionState state);
@@ -47,6 +55,7 @@ class ExecutionService : public QObject {
     QStringDecoder stderrDecoder_{QStringDecoder::Utf8};
     ExecutionState state_ = ExecutionState::Idle;
     RunResult result_;
+    std::unique_ptr<QTemporaryDir> compilationDirectory_;
     QString workingDirectory_;
     int repetition_ = 0;
 };

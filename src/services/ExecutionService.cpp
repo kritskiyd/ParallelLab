@@ -76,6 +76,17 @@ QString ExecutionService::validate(const Experiment &e, const RunConfiguration &
 bool ExecutionService::start(const Experiment &e, const RunConfiguration &c,
                              const ToolchainConfiguration &toolchain, QString *error,
                              const QString &implementationId, const QString &seriesId) {
+    return startOperation(e, c, toolchain, error, implementationId, seriesId, Operation::Run);
+}
+bool ExecutionService::compile(const Experiment &e, const RunConfiguration &c,
+                               const ToolchainConfiguration &toolchain, QString *error,
+                               const QString &implementationId) {
+    return startOperation(e, c, toolchain, error, implementationId, {}, Operation::CompileOnly);
+}
+bool ExecutionService::startOperation(const Experiment &e, const RunConfiguration &c,
+                                      const ToolchainConfiguration &toolchain, QString *error,
+                                      const QString &implementationId, const QString &seriesId,
+                                      Operation operation) {
     auto fail = [&](const QString &message) {
         if (error)
             *error = message;
@@ -114,10 +125,24 @@ bool ExecutionService::start(const Experiment &e, const RunConfiguration &c,
     result_.createdAt = QDateTime::currentDateTimeUtc();
     result_.compilerVersion = toolchain.compilerVersion;
     result_.compilerFlags = backend->compilerFlags();
-    const auto runRoot = QDir(runDirectory_).filePath(result_.id);
-    if (!QDir().mkpath(runDirectory_) || !QDir(runDirectory_).mkdir(result_.id))
+    if (!QDir().mkpath(runDirectory_))
         return fail(QStringLiteral("Не удалось создать каталог запуска."));
-    auto removeIncompleteSnapshot = qScopeGuard([&] { QDir(runRoot).removeRecursively(); });
+    std::unique_ptr<QTemporaryDir> compilation;
+    QString runRoot;
+    if (operation == Operation::CompileOnly) {
+        compilation = std::make_unique<QTemporaryDir>(QDir(runDirectory_).filePath("compile-XXXXXX"));
+        if (!compilation->isValid())
+            return fail(QStringLiteral("Не удалось создать временный каталог компиляции."));
+        runRoot = compilation->path();
+    } else {
+        if (!QDir(runDirectory_).mkdir(result_.id))
+            return fail(QStringLiteral("Не удалось создать каталог запуска."));
+        runRoot = QDir(runDirectory_).filePath(result_.id);
+    }
+    auto removeIncompleteSnapshot = qScopeGuard([&] {
+        if (!compilation)
+            QDir(runRoot).removeRecursively();
+    });
     workingDirectory_ = QDir(runRoot).filePath("source");
     result_.sourceDirectory = workingDirectory_;
     if (!QDir().mkpath(workingDirectory_))
@@ -161,6 +186,7 @@ bool ExecutionService::start(const Experiment &e, const RunConfiguration &c,
             QJsonDocument(QJsonArray::fromStringList(invocation)).toJson(QJsonDocument::Compact)) +
         '\n' + build.log;
     removeIncompleteSnapshot.dismiss();
+    compilationDirectory_ = std::move(compilation);
     qCInfo(executionLog) << "Starting run" << result_.id << "with" << c.repetitions << "repetitions";
     repetition_ = 0;
     activeBackend_ = backend;
@@ -260,7 +286,7 @@ void ExecutionService::processFinished(const ProcessOutcome &o) {
         if (!result_.seriesId.isEmpty())
             emit repetitionFinished(result_.seriesId, sample);
     }
-    if (outcome != ExecutionState::Completed) {
+    if (outcome != ExecutionState::Completed || compilationDirectory_) {
         finish(outcome);
         return;
     }
@@ -272,6 +298,13 @@ void ExecutionService::processFinished(const ProcessOutcome &o) {
 void ExecutionService::finish(ExecutionState state) {
     nextRun_.stop();
     result_.status = state;
+    if (compilationDirectory_) {
+        compilationDirectory_.reset();
+        setState(state);
+        emit output(QStringLiteral("Компиляция: %1.\n").arg(stateName(state)), 2);
+        emit compilationFinished(state);
+        return;
+    }
     if (state == ExecutionState::Completed) {
         QVector<double> times;
         for (const auto &s : result_.samples)
