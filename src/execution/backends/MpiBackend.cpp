@@ -4,8 +4,8 @@ namespace pl {
 bool MpiBackend::toolchainAvailable(const ToolchainConfiguration &toolchain) const {
     return toolchain.available && toolchain.mpi.available && toolchain.hasMpiBuildTools();
 }
-QStringList MpiBackend::compilerFlags() const {
-    auto flags = SequentialBackend::compilerFlags();
+QStringList MpiBackend::compilerFlags(const ToolchainConfiguration &toolchain) const {
+    auto flags = SequentialBackend::compilerFlags(toolchain);
 #ifndef Q_OS_WIN
     flags.append("-DOMPI_SKIP_MPICXX=1");
 #endif

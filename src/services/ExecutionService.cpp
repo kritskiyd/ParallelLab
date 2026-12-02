@@ -54,8 +54,6 @@ QString ExecutionService::validate(const Experiment &e, const RunConfiguration &
                                    const QString &implementationId) const {
     if (c.environment != ExecutionEnvironment::Native)
         return QStringLiteral("Выполнение экспериментов в Docker ещё не реализовано. Используйте Native.");
-    if (!toolchain.available)
-        return QStringLiteral("Сначала проверьте компилятор в разделе «Окружение».");
     if (!c.hasValidSize() || !c.hasValidRepetitions() || c.timeoutMs < 100 || c.timeoutMs > 300000 ||
         c.arguments.join(' ').size() > 8192)
         return QStringLiteral("Параметры запуска вне допустимого диапазона.");
@@ -65,6 +63,8 @@ QString ExecutionService::validate(const Experiment &e, const RunConfiguration &
     const auto backendEntry = backends_.find(selected->technology);
     if (backendEntry == backends_.end())
         return QStringLiteral("Реализация не поддерживается.");
+    if (selected->technology != Technology::CudaNative && !toolchain.available)
+        return QStringLiteral("Сначала проверьте компилятор в разделе «Окружение».");
     if (!backendEntry->second->toolchainAvailable(toolchain))
         return QStringLiteral("Проверьте окружение для %1.").arg(technologyName(selected->technology));
     if (!c.hasValidParallelism(selected->technology))
@@ -122,9 +122,14 @@ bool ExecutionService::startOperation(const Experiment &e, const RunConfiguratio
         result_.snapshot.toolVersions["mpiRuntime"] = toolchain.mpi.version;
     if (selected->technology == Technology::CudaTranslator && !toolchain.cudaCpu.version.isEmpty())
         result_.snapshot.toolVersions["cudaCpu"] = toolchain.cudaCpu.version;
+    if (selected->technology == Technology::CudaNative) {
+        result_.snapshot.toolVersions["nvcc"] = toolchain.cudaNative.version;
+        result_.snapshot.toolVersions["cudaDevice"] = toolchain.cudaNativeDevice;
+    }
     result_.createdAt = QDateTime::currentDateTimeUtc();
-    result_.compilerVersion = toolchain.compilerVersion;
-    result_.compilerFlags = backend->compilerFlags();
+    result_.compilerVersion = selected->technology == Technology::CudaNative ? toolchain.cudaNative.version
+                                                                             : toolchain.compilerVersion;
+    result_.compilerFlags = backend->compilerFlags(toolchain);
     if (!QDir().mkpath(runDirectory_))
         return fail(QStringLiteral("Не удалось создать каталог запуска."));
     std::unique_ptr<QTemporaryDir> compilation;
@@ -209,7 +214,9 @@ void ExecutionService::launch(const ProcessCommand &c, int timeoutMs) {
                         : result_.technology == Technology::MPI ? QStringLiteral("Средство запуска MPI")
                                                                 : QStringLiteral("Запуск программы");
     emit output(origin + QStringLiteral(": \"%1\" %2\n").arg(c.program, quoted.join(' ')), compiling ? 2 : 0);
-    auto environment = toolchainEnvironment(activeToolchain_.compilerPath);
+    auto environment = result_.technology == Technology::CudaNative
+                           ? QProcessEnvironment::systemEnvironment()
+                           : toolchainEnvironment(activeToolchain_.compilerPath);
     for (auto it = c.environmentOverrides.cbegin(); it != c.environmentOverrides.cend(); ++it)
         environment.insert(it.key(), it.value());
     int gracefulStopMs = 0;

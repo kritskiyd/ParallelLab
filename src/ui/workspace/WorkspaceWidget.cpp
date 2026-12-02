@@ -7,29 +7,66 @@
 #include <QCryptographicHash>
 #include <QDialog>
 #include <QDialogButtonBox>
+#include <QDir>
 #include <QFileInfo>
 #include <QFormLayout>
 #include <QFutureWatcher>
 #include <QGridLayout>
 #include <QHeaderView>
+#include <QInputDialog>
 #include <QLabel>
 #include <QLineEdit>
 #include <QMessageBox>
+#include <QMenu>
 #include <QProcess>
 #include <QPushButton>
 #include <QScrollArea>
+#include <QSet>
 #include <QShortcut>
 #include <QSpinBox>
 #include <QSplitter>
 #include <QStackedWidget>
 #include <QTabWidget>
 #include <QTemporaryDir>
+#include <QToolButton>
 #include <QTreeWidget>
+#include <QTreeWidgetItemIterator>
 #include <QVBoxLayout>
 #include <QtConcurrentRun>
+#include <algorithm>
 #include <memory>
 namespace pl {
 namespace {
+constexpr int folderPathRole = Qt::UserRole + 1;
+constexpr int projectIdRole = Qt::UserRole + 2;
+constexpr int expansionKeyRole = Qt::UserRole + 3;
+
+QString projectFolder(const Implementation &project) {
+    auto directory = QFileInfo(QDir::cleanPath(project.sourceFiles.first())).path();
+    const auto belongs = [&directory](const QString &path) {
+        return QDir::cleanPath(path).startsWith(directory + '/');
+    };
+    while (directory != "." &&
+           (!std::all_of(project.sourceFiles.begin(), project.sourceFiles.end(), belongs) ||
+            !std::all_of(project.sourceDirectories.begin(), project.sourceDirectories.end(),
+                         [&](const QString &path) { return path == directory || belongs(path); })))
+        directory = QFileInfo(directory).path();
+    return directory == "." ? QString{} : directory;
+}
+
+QToolButton *explorerButton(IconName icon, const QString &label, const QString &name) {
+    auto *button = new QToolButton;
+    button->setObjectName(name);
+    button->setProperty("explorerAction", true);
+    button->setIcon(IconProvider::icon(icon));
+    button->setIconSize(QSize(ThemeManager::IconSize, ThemeManager::IconSize));
+    button->setToolTip(label);
+    button->setAccessibleName(label);
+    button->setFocusPolicy(Qt::StrongFocus);
+    button->setFixedSize(28, 28);
+    return button;
+}
+
 QMessageBox::StandardButton confirmDraft(QWidget *parent, const QString &title, const QString &text) {
     QMessageBox dialog(QMessageBox::Question, title, text,
                        QMessageBox::Save | QMessageBox::Discard | QMessageBox::Cancel, parent);
@@ -54,11 +91,11 @@ WorkspaceWidget::WorkspaceWidget(ExperimentService &experiments, QWidget *parent
     emptyPage_->setObjectName("emptyWorkspace");
     auto *emptyLayout = new QVBoxLayout(emptyPage_);
     emptyLayout->addStretch();
-    auto *emptyTitle = new QLabel(QStringLiteral("Эксперимент не открыт"));
+    auto *emptyTitle = new QLabel(QStringLiteral("Решение не открыто"));
     emptyTitle->setObjectName("pageTitle");
     emptyLayout->addWidget(emptyTitle, 0, Qt::AlignHCenter);
     auto *emptyHint =
-        new QLabel(QStringLiteral("Создайте эксперимент или откройте сохранённый, чтобы работать с кодом."));
+        new QLabel(QStringLiteral("Создайте решение или откройте сохранённое, чтобы работать с кодом."));
     emptyHint->setObjectName("mutedLabel");
     emptyHint->setWordWrap(true);
     emptyHint->setAlignment(Qt::AlignCenter);
@@ -66,11 +103,11 @@ WorkspaceWidget::WorkspaceWidget(ExperimentService &experiments, QWidget *parent
     auto *actions = new QHBoxLayout;
     actions->addStretch();
     auto *create = new QPushButton(IconProvider::icon(IconName::Add, ThemeRole::OnAccent),
-                                   QStringLiteral("Новый эксперимент"));
+                                   QStringLiteral("Новое решение"));
     create->setObjectName("primaryButton");
     connect(create, &QPushButton::clicked, this, &WorkspaceWidget::createExperimentRequested);
     actions->addWidget(create);
-    auto *open = new QPushButton(IconProvider::icon(IconName::Open), QStringLiteral("Открыть эксперимент"));
+    auto *open = new QPushButton(IconProvider::icon(IconName::Open), QStringLiteral("Открыть решение"));
     open->setObjectName("openFromEmptyWorkspaceButton");
     connect(open, &QPushButton::clicked, this, &WorkspaceWidget::openExperimentRequested);
     actions->addWidget(open);
@@ -93,12 +130,16 @@ WorkspaceWidget::WorkspaceWidget(ExperimentService &experiments, QWidget *parent
     title_->setMinimumWidth(0);
     title_->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
     header->addWidget(title_, 1);
+    auto *createProject = new QPushButton(IconProvider::icon(IconName::Add), QStringLiteral("Новое решение"));
+    createProject->setObjectName("newWorkspaceProject");
+    connect(createProject, &QPushButton::clicked, this, &WorkspaceWidget::createExperimentRequested);
+    header->addWidget(createProject);
     auto *save = new QPushButton(IconProvider::icon(IconName::Save), QStringLiteral("Сохранить"));
     save->setToolTip(QStringLiteral("Сохранить все исходники (Ctrl+S)"));
     connect(save, &QPushButton::clicked, this, [this] { saveAll(); });
     header->addWidget(save);
     auto *closeExperiment =
-        new QPushButton(IconProvider::icon(IconName::Close), QStringLiteral("Закрыть эксперимент"));
+        new QPushButton(IconProvider::icon(IconName::Close), QStringLiteral("Закрыть решение"));
     closeExperiment->setObjectName("closeExperimentButton");
     connect(closeExperiment, &QPushButton::clicked, this, &WorkspaceWidget::closeExperimentRequested);
     header->addWidget(closeExperiment);
@@ -136,26 +177,62 @@ WorkspaceWidget::WorkspaceWidget(ExperimentService &experiments, QWidget *parent
     vertical->setChildrenCollapsible(false);
     horizontal->setChildrenCollapsible(false);
     auto *sources = new QWidget;
-    sources->setMinimumWidth(168);
-    sources->setMaximumWidth(320);
+    sources->setMinimumWidth(192);
+    sources->setMaximumWidth(400);
     auto *sourceLayout = new QVBoxLayout(sources);
     sourceLayout->setContentsMargins(0, 0, 0, 0);
     sourceLayout->setSpacing(ThemeManager::Space8);
+    auto *explorerHeader = new QHBoxLayout;
+    explorerHeader->setContentsMargins(ThemeManager::Space4, 0, ThemeManager::Space4, 0);
+    explorerHeader->setSpacing(ThemeManager::Space4);
+    auto *explorerTitle = new QLabel(QStringLiteral("Проводник"));
+    explorerTitle->setObjectName("sectionTitle");
+    explorerHeader->addWidget(explorerTitle, 1);
+    newProject_ = explorerButton(IconName::Add, QStringLiteral("Добавить проект в решение"),
+                                 QStringLiteral("addSolutionProject"));
+    newFile_ = explorerButton(IconName::FilePlus, QStringLiteral("Новый файл"), QStringLiteral("newProjectFile"));
+    newFolder_ = explorerButton(IconName::FolderPlus, QStringLiteral("Новая папка"),
+                                QStringLiteral("newProjectFolder"));
+    explorerHeader->addWidget(newProject_);
+    explorerHeader->addWidget(newFile_);
+    explorerHeader->addWidget(newFolder_);
+    sourceLayout->addLayout(explorerHeader);
+    connect(newProject_, &QToolButton::clicked, this, &WorkspaceWidget::addProject);
+    connect(newFile_, &QToolButton::clicked, this,
+            [this] { createExplorerEntry(ExperimentService::EntryKind::File); });
+    connect(newFolder_, &QToolButton::clicked, this,
+            [this] { createExplorerEntry(ExperimentService::EntryKind::Directory); });
     technologies_ = new QComboBox;
     technologies_->setObjectName("implementationSelector");
-    technologies_->setAccessibleName(QStringLiteral("Реализация эксперимента"));
+    technologies_->setAccessibleName(QStringLiteral("Активный проект"));
+    technologies_->setToolTip(QStringLiteral("Выберите проект для редактирования и запуска"));
     technologies_->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
     technologies_->setMinimumContentsLength(14);
-    for (auto technology :
-         {Technology::Sequential, Technology::OpenMP, Technology::MPI, Technology::CudaTranslator})
-        technologies_->addItem(technologyName(technology), static_cast<int>(technology));
     sourceLayout->addWidget(technologies_);
     files_ = new QTreeWidget;
     files_->setHeaderLabel(QStringLiteral("Файлы эксперимента"));
+    files_->setHeaderHidden(true);
+    files_->setAccessibleName(QStringLiteral("Дерево решения, проектов и файлов"));
     files_->setObjectName("fileTree");
+    files_->setContextMenuPolicy(Qt::CustomContextMenu);
+    files_->setIndentation(ThemeManager::Space16);
+    connect(files_, &QTreeWidget::customContextMenuRequested, this, [this](const QPoint &point) {
+        auto *item = files_->itemAt(point);
+        files_->setCurrentItem(item ? item : files_->topLevelItem(0));
+        QMenu menu(this);
+        auto *file = menu.addAction(newFile_->icon(), newFile_->accessibleName(), newFile_, &QToolButton::click);
+        auto *folder = menu.addAction(newFolder_->icon(), newFolder_->accessibleName(), newFolder_, &QToolButton::click);
+        file->setEnabled(newFile_->isEnabled());
+        folder->setEnabled(newFolder_->isEnabled());
+        menu.addSeparator();
+        auto *project = menu.addAction(newProject_->icon(), newProject_->accessibleName(),
+                                       newProject_, &QToolButton::click);
+        project->setEnabled(newProject_->isEnabled());
+        menu.exec(files_->viewport()->mapToGlobal(point));
+    });
     sourceLayout->addWidget(files_, 1);
     connect(technologies_, &QComboBox::activated, this, [this](int index) {
-        selectImplementation(static_cast<Technology>(technologies_->itemData(index).toInt()));
+        selectImplementation(index);
     });
     editors_ = new QTabWidget;
     editors_->setObjectName("editorTabs");
@@ -164,9 +241,12 @@ WorkspaceWidget::WorkspaceWidget(ExperimentService &experiments, QWidget *parent
     editors_->setMinimumWidth(260);
     connect(files_, &QTreeWidget::itemActivated, this, [this](QTreeWidgetItem *item, int) {
         const auto path = item->data(0, Qt::UserRole).toString();
-        if (!path.isEmpty())
-            openFile(path);
+        const auto id = item->data(0, projectIdRole).toString();
+        if (id.isEmpty() || (path.isEmpty() && item->parent() != files_->topLevelItem(0)))
+            return;
+        selectImplementation(technologies_->findData(id, projectIdRole), path);
     });
+    connect(files_, &QTreeWidget::currentItemChanged, this, [this] { updateRunAvailability(); });
     connect(editors_, &QTabWidget::tabCloseRequested, this, [this](int index) {
         auto *editor = qobject_cast<CodeEditor *>(editors_->widget(index));
         if (editor->document()->isModified()) {
@@ -301,7 +381,7 @@ WorkspaceWidget::WorkspaceWidget(ExperimentService &experiments, QWidget *parent
     settingsScroll->setWidget(settings);
     horizontal->addWidget(settingsScroll);
     horizontal->setStretchFactor(1, 1);
-    horizontal->setSizes({198, 650, 254});
+    horizontal->setSizes({248, 600, 254});
     auto *consolePanel = new QWidget;
     auto *consoleLayout = new QVBoxLayout(consolePanel);
     consoleLayout->setContentsMargins(0, 0, 0, 0);
@@ -330,7 +410,7 @@ WorkspaceWidget::WorkspaceWidget(ExperimentService &experiments, QWidget *parent
     vertical->setStretchFactor(1, 1);
     vertical->setSizes({480, 180});
     layout->addWidget(vertical);
-    status_ = new QLabel(QStringLiteral("UTF-8  |  C++20  |  Sequential C++"));
+    status_ = new QLabel(QStringLiteral("UTF-8"));
     status_->setObjectName("mutedLabel");
     layout->addWidget(status_);
     auto *shortcut = new QShortcut(QKeySequence::Save, this);
@@ -373,12 +453,14 @@ void WorkspaceWidget::refresh(const std::optional<QString> &firstSourceText) {
     consoleTabs_->setCurrentIndex(0);
     shownState_ = ExecutionState::Idle;
     content_->setCurrentWidget(current ? editorPage_ : emptyPage_);
+    implementationId_.clear();
     if (current) {
         title_->setText(current->name);
         title_->setToolTip(current->name);
         technology_ = current->implementations.first().technology;
-        technologies_->setCurrentIndex(technologies_->findData(static_cast<int>(technology_)));
+        implementationId_ = current->implementations.first().id;
     }
+    updateProjectSelector();
     showImplementation(firstSourceText);
     updateRunAvailability();
 }
@@ -386,69 +468,246 @@ const Implementation *WorkspaceWidget::selectedImplementation() const {
     const auto &current = experiments_.current();
     if (current)
         for (const auto &implementation : current->implementations)
-            if (implementation.technology == technology_)
+            if (implementation.id == implementationId_)
                 return &implementation;
     return nullptr;
 }
-void WorkspaceWidget::selectImplementation(Technology technology) {
-    if (technology == technology_)
+void WorkspaceWidget::updateProjectSelector() {
+    technologies_->clear();
+    const auto &current = experiments_.current();
+    if (!current)
         return;
-    const int previousIndex = technologies_->findData(static_cast<int>(technology_));
-    if (!confirmLeave()) {
-        technologies_->setCurrentIndex(previousIndex);
+    for (const auto technology :
+         {Technology::Sequential, Technology::OpenMP, Technology::MPI, Technology::CudaTranslator,
+          Technology::CudaNative}) {
+        bool listed = false;
+        for (const auto &project : current->implementations) {
+            if (project.technology != technology)
+                continue;
+            technologies_->addItem(project.displayName(), static_cast<int>(technology));
+            const auto index = technologies_->count() - 1;
+            technologies_->setItemData(index, project.id, projectIdRole);
+            technologies_->setItemData(index, technologyName(technology), Qt::ToolTipRole);
+            listed = true;
+        }
+        if (!listed && technology != Technology::CudaNative) {
+            technologies_->addItem(technologyName(technology), static_cast<int>(technology));
+            technologies_->setItemData(technologies_->count() - 1, QStringLiteral("Проект этой технологии отсутствует"),
+                                       Qt::ToolTipRole);
+        }
+    }
+    const auto active = implementationId_.isEmpty() ? technologies_->findData(static_cast<int>(technology_))
+                                                     : technologies_->findData(implementationId_, projectIdRole);
+    technologies_->setCurrentIndex(active);
+}
+
+void WorkspaceWidget::selectImplementation(int index, const QString &path) {
+    if (index < 0 || !technologies_->isEnabled() || translating_)
+        return;
+    const auto id = technologies_->itemData(index, projectIdRole).toString();
+    const auto technology = static_cast<Technology>(technologies_->itemData(index).toInt());
+    if (id == implementationId_ && technology == technology_) {
+        if (!path.isEmpty())
+            openFile(path);
         return;
     }
+    const int previousIndex = implementationId_.isEmpty() ? technologies_->findData(static_cast<int>(technology_))
+                                                           : technologies_->findData(implementationId_, projectIdRole);
+    technologies_->setCurrentIndex(previousIndex);
     std::optional<QString> firstSourceText;
+    QString selectedPath;
     for (const auto &implementation : experiments_.current()->implementations) {
-        if (implementation.technology != technology)
+        if (implementation.id != id)
             continue;
         QString error;
-        firstSourceText = experiments_.readSource(implementation.sourceFiles.first(), &error);
+        selectedPath = path.isEmpty() ? implementation.sourceFiles.first() : path;
+        firstSourceText = experiments_.readSource(selectedPath, &error);
         if (!error.isEmpty()) {
-            technologies_->setCurrentIndex(previousIndex);
-            QMessageBox::warning(this, QStringLiteral("Открытие реализации"), error);
+            QMessageBox::warning(this, QStringLiteral("Открытие проекта"), error);
             return;
         }
         break;
     }
+    if (!confirmLeave())
+        return;
     technology_ = technology;
+    implementationId_ = id;
+    technologies_->setCurrentIndex(index);
     clearOutput();
     consoleTabs_->setCurrentIndex(0);
     shownState_ = ExecutionState::Idle;
-    showImplementation(firstSourceText);
+    showImplementation(firstSourceText, selectedPath);
     updateRunAvailability();
     emit dirtyChanged();
 }
-void WorkspaceWidget::showImplementation(const std::optional<QString> &firstSourceText) {
+void WorkspaceWidget::showImplementation(const std::optional<QString> &firstSourceText, const QString &path) {
     while (editors_->count()) {
         auto *editor = qobject_cast<CodeEditor *>(editors_->widget(0));
         editors_->removeTab(0);
         editor->document()->disconnect(this);
         editor->deleteLater();
     }
+    const auto *implementation = selectedImplementation();
+    const auto source = implementation && path.isEmpty() ? implementation->sourceFiles.first() : path;
+    rebuildFileTree(source, true);
+    if (!source.isEmpty())
+        openFile(source, firstSourceText);
+}
+
+void WorkspaceWidget::rebuildFileTree(const QString &selectPath, bool preserveExpansion) {
+    QSet<QString> collapsed;
+    if (preserveExpansion) {
+        for (QTreeWidgetItemIterator it(files_); *it; ++it) {
+            const auto path = (*it)->data(0, expansionKeyRole);
+            if (path.isValid() && (*it)->childCount() > 0 && !(*it)->isExpanded())
+                collapsed.insert(path.toString());
+        }
+    }
     files_->clear();
     if (!experiments_.current())
         return;
-    const auto *implementation = selectedImplementation();
-    if (!implementation) {
-        const auto message = technology_ == Technology::Sequential
-                                 ? QStringLiteral("База сравнения отсутствует")
-                                 : QStringLiteral("Реализация отсутствует");
-        auto *missing = new QTreeWidgetItem(files_, {message});
-        missing->setToolTip(0, message);
-        missing->setFlags(Qt::ItemIsEnabled);
+    const auto &experiment = *experiments_.current();
+    auto *solution = new QTreeWidgetItem(files_, {QStringLiteral("Решение «%1»").arg(experiment.name)});
+    solution->setIcon(0, IconProvider::icon(IconName::Workspace));
+    solution->setToolTip(0, experiment.directory);
+    auto bold = solution->font(0);
+    bold.setBold(true);
+    solution->setFont(0, bold);
+    solution->setExpanded(true);
+    QTreeWidgetItem *selected = solution;
+    for (const auto &implementation : experiment.implementations) {
+        const auto base = projectFolder(implementation);
+        const auto key = implementation.id + '/';
+        auto *project = new QTreeWidgetItem(solution, {implementation.displayName()});
+        project->setIcon(0, IconProvider::icon(IconName::Experiments));
+        project->setData(0, projectIdRole, implementation.id);
+        project->setData(0, folderPathRole, base);
+        project->setData(0, expansionKeyRole, key);
+        project->setToolTip(0, technologyName(implementation.technology));
+        bold.setBold(implementation.id == implementationId_);
+        project->setFont(0, bold);
+        if (implementation.id == implementationId_ && selectPath.isEmpty())
+            selected = project;
+        QHash<QString, QTreeWidgetItem *> directories{{base, project}};
+        const auto addDirectory = [&](const QString &path) {
+            const auto cleanPath = QDir::cleanPath(path);
+            const auto components = base.isEmpty() ? cleanPath : cleanPath.mid(base.size() + 1);
+            auto *parent = project;
+            auto relative = base;
+            for (const auto &component : components.split('/', Qt::SkipEmptyParts)) {
+                if (component == ".")
+                    continue;
+                relative = relative.isEmpty() ? component : relative + '/' + component;
+                auto *item = directories.value(relative);
+                if (!item) {
+                    item = new QTreeWidgetItem(parent, {component});
+                    item->setIcon(0, IconProvider::icon(IconName::Folder));
+                    item->setData(0, projectIdRole, implementation.id);
+                    item->setData(0, folderPathRole, relative);
+                    item->setData(0, expansionKeyRole, key + relative);
+                    item->setToolTip(0, relative);
+                    directories.insert(relative, item);
+                }
+                parent = item;
+            }
+            return parent;
+        };
+        for (const auto &path : implementation.sourceDirectories)
+            addDirectory(path);
+        if (!selectPath.isEmpty() && directories.contains(selectPath))
+            selected = directories.value(selectPath);
+        for (const auto &relative : implementation.sourceFiles) {
+            auto *item = new QTreeWidgetItem(addDirectory(QFileInfo(relative).path()), {QFileInfo(relative).fileName()});
+            item->setIcon(0, IconProvider::icon(IconName::Code));
+            item->setData(0, projectIdRole, implementation.id);
+            item->setData(0, Qt::UserRole, relative);
+            item->setToolTip(0, relative);
+            if (relative == selectPath)
+                selected = item;
+        }
+        for (auto *directory : std::as_const(directories))
+            directory->setExpanded(!collapsed.contains(directory->data(0, expansionKeyRole).toString()));
+    }
+    for (auto *parent = selected->parent(); parent; parent = parent->parent())
+        parent->setExpanded(true);
+    files_->setCurrentItem(selected);
+    files_->scrollToItem(selected);
+}
+
+void WorkspaceWidget::createExplorerEntry(ExperimentService::EntryKind kind) {
+    if (!newFile_->isEnabled())
+        return;
+    const auto *selected = files_->currentItem();
+    if (selected && !selected->data(0, folderPathRole).isValid())
+        selected = selected->parent();
+    const auto *active = selectedImplementation();
+    const auto implementationId = selected ? selected->data(0, projectIdRole).toString() : implementationId_;
+    const auto parent = selected ? selected->data(0, folderPathRole).toString()
+                                 : (active ? projectFolder(*active) : QString{});
+    const bool folder = kind == ExperimentService::EntryKind::Directory;
+    const auto title = folder ? QStringLiteral("Новая папка") : QStringLiteral("Новый файл");
+    const auto label = folder ? QStringLiteral("Имя папки") : QStringLiteral("Имя файла");
+    bool accepted = false;
+    const auto name = QInputDialog::getText(this, title, label, QLineEdit::Normal, {}, &accepted);
+    if (!accepted)
+        return;
+    QString error;
+    const auto path = experiments_.createEntry(implementationId, parent, name, kind, &error);
+    if (path.isEmpty()) {
+        QMessageBox::warning(this, title, error);
         return;
     }
-    auto *group = new QTreeWidgetItem(files_, {technologyName(technology_)});
-    group->setIcon(0, IconProvider::icon(IconName::Folder));
-    for (const auto &relative : implementation->sourceFiles) {
-        auto *item = new QTreeWidgetItem(group, {QFileInfo(relative).fileName()});
-        item->setIcon(0, IconProvider::icon(IconName::Code));
-        item->setData(0, Qt::UserRole, relative);
-        item->setToolTip(0, relative);
+    rebuildFileTree(path, true);
+    if (!folder && implementationId == implementationId_)
+        openFile(path);
+}
+
+void WorkspaceWidget::addProject() {
+    if (!newProject_->isEnabled())
+        return;
+    QDialog dialog(this);
+    dialog.setObjectName("addProjectDialog");
+    dialog.setWindowTitle(QStringLiteral("Новый проект"));
+    dialog.setMinimumWidth(360);
+    auto *form = new QFormLayout(&dialog);
+    auto *name = new QLineEdit;
+    name->setObjectName("projectName");
+    name->setMaxLength(100);
+    auto *technology = new QComboBox;
+    technology->setObjectName("projectTechnology");
+    for (const auto type : {Technology::Sequential, Technology::OpenMP, Technology::MPI,
+                            Technology::CudaNative, Technology::CudaTranslator})
+        technology->addItem(technologyName(type), static_cast<int>(type));
+    name->setPlaceholderText(technology->currentText());
+    connect(technology, &QComboBox::currentTextChanged, name, &QLineEdit::setPlaceholderText);
+    form->addRow(QStringLiteral("Название"), name);
+    form->addRow(QStringLiteral("Технология"), technology);
+    auto *buttons = new QDialogButtonBox(QDialogButtonBox::Save | QDialogButtonBox::Cancel);
+    buttons->button(QDialogButtonBox::Save)->setText(QStringLiteral("Создать"));
+    buttons->button(QDialogButtonBox::Cancel)->setText(QStringLiteral("Отмена"));
+    form->addRow(buttons);
+    QString createdId;
+    connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
+    connect(buttons, &QDialogButtonBox::accepted, &dialog, [&] {
+        QString error;
+        const auto title = name->text().trimmed();
+        createdId = experiments_.addProject(title.isEmpty() ? technology->currentText() : title,
+                                            static_cast<Technology>(technology->currentData().toInt()), &error);
+        if (createdId.isEmpty()) {
+            QMessageBox::warning(&dialog, QStringLiteral("Новый проект"), error);
+            return;
+        }
+        dialog.accept();
+    });
+    if (dialog.exec() != QDialog::Accepted)
+        return;
+    updateProjectSelector();
+    if (!hasChanges()) {
+        selectImplementation(technologies_->findData(createdId, projectIdRole));
+    } else {
+        const auto *editor = editors_->currentWidget();
+        rebuildFileTree(editor ? editor->property("relativePath").toString() : QString{}, true);
     }
-    group->setExpanded(true);
-    openFile(implementation->sourceFiles.first(), firstSourceText);
 }
 void WorkspaceWidget::switchExperiment(const QString &id) {
     if (experimentId_ == id)
@@ -650,6 +909,13 @@ void WorkspaceWidget::updateRunAvailability() {
     runForm_->setRowVisible(mpiProcesses_, mpiSelected);
     runForm_->setRowVisible(mpiProcessesError_, mpiSelected && !validParallelism);
     const bool busy = shownState_ == ExecutionState::Compiling || shownState_ == ExecutionState::Running;
+    const auto *selected = files_->currentItem();
+    const bool canEdit = !busy && !translating_;
+    const bool hasProject = selectedImplementation() || (selected && selected->data(0, projectIdRole).isValid());
+    newProject_->setEnabled(canEdit && experiments_.current().has_value());
+    newFile_->setEnabled(canEdit && hasProject);
+    newFolder_->setEnabled(canEdit && hasProject);
+    technologies_->setEnabled(canEdit);
     const bool cudaSelected = technology_ == Technology::CudaTranslator && selectedImplementation();
     cudaPreview_->setVisible(cudaSelected);
     cudaPreview_->setEnabled(cudaSelected && !busy && !translating_ && validParallelism);
@@ -681,7 +947,6 @@ void WorkspaceWidget::setExecutionState(ExecutionState state, bool available) {
     const bool busy = state == ExecutionState::Compiling || state == ExecutionState::Running;
     backendAvailable_ = available;
     stop_->setEnabled(busy);
-    technologies_->setEnabled(!busy);
     size_->setEnabled(!busy);
     repeats_->setEnabled(!busy);
     timeout_->setEnabled(!busy);
@@ -690,7 +955,9 @@ void WorkspaceWidget::setExecutionState(ExecutionState state, bool available) {
     mpiProcesses_->setEnabled(!busy);
     const QString implementation = technologyName(technology_);
     technologyLabel_->setText(implementation);
-    status_->setText(stateName(state) + QStringLiteral("  |  UTF-8  |  ") + implementation);
+    const auto *project = selectedImplementation();
+    status_->setText(stateName(state) + QStringLiteral("  |  UTF-8  |  ") +
+                     (project ? project->displayName() : implementation));
     run_->setToolTip(!selectedImplementation() ? QStringLiteral("Реализация отсутствует")
                      : !backendAvailable_      ? QStringLiteral("Запуск этой технологии пока недоступен")
                                                : QString{});
@@ -717,6 +984,8 @@ void WorkspaceWidget::showResult(const RunResult &result) {
                                   : QStringLiteral("Результат не записан в историю.\n");
     if (result.technology == Technology::CudaTranslator)
         text += QStringLiteral("Среда выполнения: CPU через CUDA-транслятор.\n");
+    if (result.technology == Technology::CudaNative)
+        text += QStringLiteral("Среда выполнения: CUDA Native на GPU.\n");
     if (result.representativeTimeMs)
         text += QStringLiteral("Wall-clock process time (медиана): %1 мс\n")
                     .arg(*result.representativeTimeMs, 0, 'f', 3);

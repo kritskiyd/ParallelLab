@@ -165,6 +165,8 @@ QColor ThemeManager::colorForMode(ThemeRole role, ThemeMode mode) {
         return QColor(dark ? QStringLiteral("#F59E0B") : QStringLiteral("#D97706"));
     case ThemeRole::ChartSeries4:
         return QColor(dark ? QStringLiteral("#C084FC") : QStringLiteral("#7C3AED"));
+    case ThemeRole::ChartSeries5:
+        return QColor(dark ? QStringLiteral("#F472B6") : QStringLiteral("#BE185D"));
     }
     return QColor();
 }

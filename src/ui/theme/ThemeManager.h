@@ -63,7 +63,8 @@ enum class ThemeRole {
     ChartSeries1,
     ChartSeries2,
     ChartSeries3,
-    ChartSeries4
+    ChartSeries4,
+    ChartSeries5
 };
 
 class ThemeManager final : public QObject {

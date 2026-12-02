@@ -20,6 +20,7 @@
 #include <QLabel>
 #include <QLineEdit>
 #include <QListWidget>
+#include <QMenu>
 #include <QMessageBox>
 #include <QPainter>
 #include <QPlainTextEdit>
@@ -37,6 +38,17 @@
 #include <QVBoxLayout>
 namespace pl {
 namespace {
+bool confirmHistoryDeletion(QWidget *parent, const QString &title, const QString &text) {
+    QMessageBox dialog(QMessageBox::Warning, title, text + QStringLiteral("\n\nУдаление необратимо."),
+                       QMessageBox::Yes | QMessageBox::Cancel, parent);
+    dialog.setTextFormat(Qt::PlainText);
+    dialog.button(QMessageBox::Yes)->setText(title);
+    dialog.button(QMessageBox::Cancel)->setText(QStringLiteral("Отмена"));
+    dialog.setDefaultButton(QMessageBox::Cancel);
+    dialog.setEscapeButton(QMessageBox::Cancel);
+    return dialog.exec() == QMessageBox::Yes;
+}
+
 QString pickExperimentManifest(QWidget *parent, const QString &directory) {
     QFileDialog chooser(parent, QStringLiteral("Открыть эксперимент"), directory,
                         QStringLiteral("Манифест эксперимента (experiment.json)"));
@@ -403,6 +415,7 @@ MainWindow::MainWindow(ExperimentService &experiments, EnvironmentService &envir
         workspace_->refresh(firstSourceText);
         refresh();
     });
+    connect(&experiments_, &ExperimentService::structureChanged, this, &MainWindow::refresh);
     connect(workspace_, &WorkspaceWidget::dirtyChanged, this, &MainWindow::refreshContext);
     connect(workspace_, &WorkspaceWidget::createExperimentRequested, this, &MainWindow::createExperiment);
     connect(workspace_, &WorkspaceWidget::openExperimentRequested, this, &MainWindow::chooseExperimentFile);
@@ -593,7 +606,13 @@ QWidget *MainWindow::makeExperiments() {
 QWidget *MainWindow::makeResults() {
     auto *page = new QWidget;
     auto *layout = pageLayout(page);
-    layout->addWidget(heading(QStringLiteral("Результаты")));
+    auto *header = new QHBoxLayout;
+    header->addWidget(heading(QStringLiteral("Результаты")), 1);
+    clearHistory_ = new QPushButton(IconProvider::icon(IconName::Clear), QStringLiteral("Очистить историю"));
+    clearHistory_->setObjectName("clearRunHistoryButton");
+    header->addWidget(clearHistory_);
+    layout->addLayout(header);
+    connect(clearHistory_, &QPushButton::clicked, this, &MainWindow::clearRunHistory);
     historyScope_ = new QLabel;
     historyScope_->setObjectName("historyScope");
     historyScope_->setTextFormat(Qt::PlainText);
@@ -624,6 +643,8 @@ QWidget *MainWindow::makeResults() {
                       QStringLiteral("Статус"), QStringLiteral("Медиана, мс"), QStringLiteral("Повторы"),
                       QStringLiteral("Код"), QStringLiteral("Режим"), QStringLiteral("Серия")});
     results_->setObjectName("resultsTable");
+    results_->setContextMenuPolicy(Qt::CustomContextMenu);
+    connect(results_, &QTableWidget::customContextMenuRequested, this, &MainWindow::showHistoryMenu);
     results_->verticalHeader()->setDefaultSectionSize(32);
     results_->setItemDelegateForColumn(3, new RunStatusDelegate(results_));
     results_->horizontalHeader()->setSectionResizeMode(2, QHeaderView::Stretch);
@@ -697,6 +718,9 @@ QWidget *MainWindow::makeResults() {
             } else {
                 lines.append(QStringLiteral("Виртуальные Grid и Block заданы в исходнике."));
             }
+        } else if (r.technology == Technology::CudaNative) {
+            lines.append(QStringLiteral("Среда выполнения кода CUDA: GPU"));
+            lines.append(QStringLiteral("Grid и Block задаются в исходнике."));
         }
         const auto savedVersion = [&](const char *key, const QString &legacy = {}) {
             const auto value = r.snapshot.toolVersions.value(QLatin1String(key)).toString(legacy);
@@ -705,7 +729,9 @@ QWidget *MainWindow::makeResults() {
         lines.append(QStringList{QStringLiteral("Аргументы: ") + r.configuration.arguments.join(" | "),
                                  QStringLiteral("Код завершения: %1").arg(r.exitCode),
                                  QStringLiteral("\nКомпилятор: ") + r.compilerName,
-                                 QStringLiteral("Версия GCC: ") + savedVersion("gcc", r.compilerVersion),
+                                 r.technology == Technology::CudaNative
+                                     ? QStringLiteral("Версия nvcc: ") + savedVersion("nvcc", r.compilerVersion)
+                                     : QStringLiteral("Версия GCC: ") + savedVersion("gcc", r.compilerVersion),
                                  QStringLiteral("Флаги: ") + r.compilerFlags.join(' '),
                                  QStringLiteral("SHA-256 исходников: ") + r.sourceHash});
         lines.append(QFileInfo(r.sourceDirectory).isDir()
@@ -717,6 +743,8 @@ QWidget *MainWindow::makeResults() {
             lines.append(QStringLiteral("Версия MPI Runtime: ") + savedVersion("mpiRuntime"));
         if (r.technology == Technology::CudaTranslator)
             lines.append(QStringLiteral("Версия CPU-транслятора: ") + savedVersion("cudaCpu"));
+        if (r.technology == Technology::CudaNative)
+            lines.append(QStringLiteral("Устройство CUDA: ") + savedVersion("cudaDevice"));
         if (!r.seriesId.isEmpty())
             lines.append(QStringLiteral("Идентификатор серии: ") + r.seriesId);
         lines.append(QStringLiteral("\nСохранённые характеристики системы"));
@@ -741,15 +769,15 @@ QWidget *MainWindow::makeEnvironment() {
     auto *header = new QHBoxLayout;
     header->addWidget(heading(QStringLiteral("Окружение")), 1);
     auto *check = new QPushButton(IconProvider::icon(IconName::Check, ThemeRole::OnAccent),
-                                  QStringLiteral("Проверить окружение"));
+                                  QStringLiteral("Сохранить и проверить"));
     check->setObjectName("primaryButton");
     header->addWidget(check);
     layout->addLayout(header);
-    connect(check, &QPushButton::clicked, this,
-            [this] { environment_.check(settings_.value("compilerPath").toString()); });
+    layout->addWidget(makeToolchainSettings(check));
     environmentCards_ =
-        new InspectionPanel({QStringLiteral("GCC / C++20"), QStringLiteral("OpenMP"),
-                             QStringLiteral("MPI Runtime"), QStringLiteral("CUDA-транслятор / CPU")});
+        new InspectionPanel({QStringLiteral("GCC"), QStringLiteral("OpenMP"),
+                             QStringLiteral("MPI Runtime"), QStringLiteral("CUDA-транслятор / CPU"),
+                             QStringLiteral("CUDA Native / GPU")});
     environmentCards_->setObjectName("environmentCards");
     layout->addWidget(environmentCards_);
     layout->addWidget(section(QStringLiteral("Подробная диагностика")));
@@ -816,13 +844,36 @@ QWidget *MainWindow::makeSettings() {
     static_cast<QVBoxLayout *>(interfaceCard->layout())->addLayout(themeRow);
     layout->addWidget(interfaceCard);
 
-    auto *compilerCard = createPanel(ThemeManager::Space16, ThemeManager::Space12);
-    compilerCard->layout()->addWidget(section(QStringLiteral("Компилятор GCC")));
-    auto *compilerHint = new QLabel(QStringLiteral(
-        "Укажите путь к исполняемому файлу g++ или оставьте поле пустым для автоматического поиска в PATH."));
-    compilerHint->setProperty("muted", true);
-    compilerHint->setWordWrap(true);
-    compilerCard->layout()->addWidget(compilerHint);
+    auto *sandboxBanner = new QFrame;
+    sandboxBanner->setProperty("state", "warning");
+    auto *bannerLayout = new QHBoxLayout(sandboxBanner);
+    bannerLayout->setContentsMargins(ThemeManager::Space12, ThemeManager::Space12, ThemeManager::Space12,
+                                     ThemeManager::Space12);
+    bannerLayout->setSpacing(ThemeManager::Space12);
+    settingsWarningIcon_ = new QLabel;
+    settingsWarningIcon_->setPixmap(IconProvider::pixmap(
+        IconName::Warning, QSize(ThemeManager::IconSize, ThemeManager::IconSize), ThemeRole::Warning));
+    settingsWarningIcon_->setFixedSize(ThemeManager::IconSize, ThemeManager::IconSize);
+    bannerLayout->addWidget(settingsWarningIcon_, 0, Qt::AlignTop);
+    auto *sandboxText = new QLabel(QStringLiteral(
+        "Только доверенный локальный код. Выполнение программ в ParallelLab не изолировано песочницей."));
+    sandboxText->setWordWrap(true);
+    bannerLayout->addWidget(sandboxText, 1);
+    layout->addWidget(sandboxBanner);
+    layout->addStretch();
+    return page;
+}
+
+QWidget *MainWindow::makeToolchainSettings(QPushButton *save) {
+    auto *compilerCard = createPanel(ThemeManager::Space16, ThemeManager::Space8);
+    auto *columns = new QHBoxLayout;
+    columns->setSpacing(ThemeManager::Space16);
+    static_cast<QVBoxLayout *>(compilerCard->layout())->addLayout(columns);
+    auto *gcc = new QVBoxLayout;
+    auto *native = new QVBoxLayout;
+    columns->addLayout(gcc, 1);
+    columns->addLayout(native, 1);
+    gcc->addWidget(section(QStringLiteral("C++ / OpenMP / MPI")));
     auto *row = new QHBoxLayout;
     row->setSpacing(ThemeManager::Space8);
     compilerPath_ = new QLineEdit(settings_.value("compilerPath").toString());
@@ -842,39 +893,135 @@ QWidget *MainWindow::makeSettings() {
             compilerPath_->setText(path);
     });
     row->addWidget(browse);
-    static_cast<QVBoxLayout *>(compilerCard->layout())->addLayout(row);
-    auto *save = new QPushButton(IconProvider::icon(IconName::Check, ThemeRole::OnAccent),
-                                 QStringLiteral("Сохранить и проверить"));
-    save->setObjectName("primaryButton");
-    save->setAccessibleName(QStringLiteral("Сохранить путь к компилятору и проверить окружение"));
-    save->setToolTip(QStringLiteral("Сохранить настройки компилятора и выполнить проверку окружения"));
-    static_cast<QVBoxLayout *>(compilerCard->layout())->addWidget(save, 0, Qt::AlignLeft);
-    connect(save, &QPushButton::clicked, this, [this] {
-        settings_.setValue("compilerPath", compilerPath_->text().trimmed());
-        environment_.check(compilerPath_->text().trimmed());
+    gcc->addLayout(row);
+    auto addStandard = [](QVBoxLayout *column, const QString &name, const QString &objectName,
+                          CppStandard selected) {
+        auto *standardRow = new QHBoxLayout;
+        auto *label = new QLabel(name);
+        auto *selector = new QComboBox;
+        selector->setObjectName(objectName);
+        selector->setAccessibleName(name);
+        label->setBuddy(selector);
+        for (const auto standard : {CppStandard::Cpp17, CppStandard::Cpp20})
+            selector->addItem(cppStandardName(standard), static_cast<int>(standard));
+        selector->setCurrentIndex(selector->findData(static_cast<int>(selected)));
+        standardRow->addWidget(label);
+        standardRow->addWidget(selector, 1);
+        column->addLayout(standardRow);
+        return selector;
+    };
+    auto *gccStandard = addStandard(gcc, QStringLiteral("Стандарт C++"), QStringLiteral("gccCppStandardSelector"),
+                                   gccCppStandardFromValue(settings_.value("gccCppStandard").toInt()));
+    gcc->addStretch();
+    native->addWidget(section(QStringLiteral("CUDA Native / GPU")));
+    auto *toolkitRow = new QHBoxLayout;
+    auto *toolkitLabel = new QLabel(QStringLiteral("CUDA Toolkit"));
+    auto *cudaToolkit = new QComboBox;
+    cudaToolkit->setObjectName("cudaToolkitSelector");
+    cudaToolkit->setAccessibleName(toolkitLabel->text());
+    toolkitLabel->setBuddy(cudaToolkit);
+    cudaToolkit->addItem(QStringLiteral("Выбрать автоматически"), QString{});
+    const auto showAutomaticToolkit = [this, cudaToolkit] {
+        QString label = QStringLiteral("Выбрать автоматически");
+        QString hint = QStringLiteral("ParallelLab проверит найденные установки CUDA Toolkit.");
+        if (settings_.value("nvccPath").toString().isEmpty()) {
+            const auto &cuda = environment_.toolchain().cudaNative;
+            if (environment_.checking()) {
+                label = QStringLiteral("Проверка CUDA Toolkit…");
+            } else if (cuda.available) {
+                label = QStringLiteral("CUDA %1 (автовыбор)").arg(cuda.version);
+                hint = QDir::toNativeSeparators(cuda.path);
+            } else if (!cuda.diagnostic.isEmpty()) {
+                if (cuda.path.isEmpty())
+                    label = QStringLiteral("CUDA Toolkit не обнаружен");
+                else if (cuda.version.isEmpty())
+                    label = QStringLiteral("Ошибка проверки CUDA Toolkit");
+                else
+                    label = QStringLiteral("CUDA %1 (ошибка проверки)").arg(cuda.version);
+                hint = QStringLiteral("См. подробную диагностику ниже.");
+            }
+        }
+        cudaToolkit->setItemText(0, label);
+        cudaToolkit->setItemData(0, hint, Qt::ToolTipRole);
+    };
+    showAutomaticToolkit();
+    connect(&environment_, &EnvironmentService::changed, cudaToolkit, showAutomaticToolkit);
+    for (const auto &path : installedCudaToolkitCompilers()) {
+        QDir toolkitRoot = QFileInfo(path).absoluteDir();
+        toolkitRoot.cdUp();
+        auto name = toolkitRoot.dirName();
+        if (name.startsWith("cuda-"))
+            name.remove(0, 5);
+        else if (name.startsWith('v') && name.size() > 1 && name.at(1).isDigit())
+            name.remove(0, 1);
+        const auto label = !name.isEmpty() && name.front().isDigit()
+                               ? QStringLiteral("CUDA %1").arg(name)
+                               : QStringLiteral("nvcc (%1)").arg(name);
+        cudaToolkit->addItem(label, path);
+        cudaToolkit->setItemData(cudaToolkit->count() - 1, QDir::toNativeSeparators(path), Qt::ToolTipRole);
+    }
+    const int customToolkit = cudaToolkit->count();
+    cudaToolkit->addItem(QStringLiteral("Указать путь к nvcc…"));
+    toolkitRow->addWidget(toolkitLabel);
+    toolkitRow->addWidget(cudaToolkit, 1);
+    native->addLayout(toolkitRow);
+    nvccPath_ = new QLineEdit(settings_.value("nvccPath").toString());
+    nvccPath_->setObjectName("nvccPath");
+    nvccPath_->setAccessibleName(QStringLiteral("Путь к nvcc"));
+    nvccPath_->setPlaceholderText(QStringLiteral("Исполняемый файл nvcc"));
+    auto *customPathRow = new QWidget;
+    auto *cudaRow = new QHBoxLayout;
+    customPathRow->setLayout(cudaRow);
+    cudaRow->setContentsMargins(0, 0, 0, 0);
+    auto *browseCuda = new QPushButton(IconProvider::icon(IconName::Folder), QStringLiteral("Обзор…"));
+    browseCuda->setAccessibleName(QStringLiteral("Выбрать исполняемый файл nvcc"));
+    connect(browseCuda, &QPushButton::clicked, this, [this] {
+        const auto current = nvccPath_->text().trimmed();
+        const auto start = current.isEmpty() ? qEnvironmentVariable("CUDA_PATH")
+                                            : QFileInfo(current).absolutePath();
+        const auto path = QFileDialog::getOpenFileName(this, QStringLiteral("Выбрать nvcc"), start);
+        if (!path.isEmpty())
+            nvccPath_->setText(path);
     });
-    layout->addWidget(compilerCard);
-
-    auto *sandboxBanner = new QFrame;
-    sandboxBanner->setProperty("state", "warning");
-    auto *bannerLayout = new QHBoxLayout(sandboxBanner);
-    bannerLayout->setContentsMargins(ThemeManager::Space12, ThemeManager::Space12, ThemeManager::Space12,
-                                     ThemeManager::Space12);
-    bannerLayout->setSpacing(ThemeManager::Space12);
-    settingsWarningIcon_ = new QLabel;
-    settingsWarningIcon_->setPixmap(IconProvider::pixmap(
-        IconName::Warning, QSize(ThemeManager::IconSize, ThemeManager::IconSize), ThemeRole::Warning));
-    settingsWarningIcon_->setFixedSize(ThemeManager::IconSize, ThemeManager::IconSize);
-    bannerLayout->addWidget(settingsWarningIcon_, 0, Qt::AlignTop);
-    auto *sandboxText = new QLabel(QStringLiteral(
-        "Только доверенный локальный код. Выполнение программ в ParallelLab не изолировано песочницей."));
-    sandboxText->setWordWrap(true);
-    bannerLayout->addWidget(sandboxText, 1);
-    layout->addWidget(sandboxBanner);
-
-    layout->addStretch();
-    return page;
+    cudaRow->addWidget(nvccPath_, 1);
+    cudaRow->addWidget(browseCuda);
+    native->addWidget(customPathRow);
+    const auto savedNvcc = nvccPath_->text().trimmed();
+    if (!savedNvcc.isEmpty()) {
+        const int knownToolkit = cudaToolkit->findData(QFileInfo(savedNvcc).canonicalFilePath());
+        cudaToolkit->setCurrentIndex(knownToolkit > 0 ? knownToolkit : customToolkit);
+    }
+    customPathRow->setVisible(cudaToolkit->currentIndex() == customToolkit);
+    connect(cudaToolkit, &QComboBox::currentIndexChanged, customPathRow, [customPathRow, customToolkit](int index) {
+        customPathRow->setVisible(index == customToolkit);
+    });
+    auto *cudaStandard = addStandard(native, QStringLiteral("Стандарт C++ для nvcc"),
+                                    QStringLiteral("cudaCppStandardSelector"),
+                                    cudaCppStandardFromValue(settings_.value("cudaCppStandard").toInt()));
+    cudaStandard->setToolTip(QStringLiteral("Поддержка стандарта проверяется для выбранной версии Toolkit."));
+    save->setToolTip(QStringLiteral("Сохранить настройки компиляторов и проверить окружение"));
+    connect(save, &QPushButton::clicked, this, [this, cudaToolkit, cudaStandard, gccStandard, customToolkit] {
+        const auto nvcc = cudaToolkit->currentIndex() == customToolkit ? nvccPath_->text().trimmed()
+                                                                       : cudaToolkit->currentData().toString();
+        const auto standard = cudaCppStandardFromValue(cudaStandard->currentData().toInt());
+        const auto hostStandard = gccCppStandardFromValue(gccStandard->currentData().toInt());
+        settings_.setValue("compilerPath", compilerPath_->text().trimmed());
+        settings_.setValue("nvccPath", nvcc);
+        settings_.setValue("cudaCppStandard", static_cast<int>(standard));
+        settings_.setValue("gccCppStandard", static_cast<int>(hostStandard));
+        environment_.check(compilerPath_->text().trimmed(), nvcc, standard, hostStandard);
+    });
+    const auto updateToolchainSave = [this, save, cudaToolkit, customToolkit] {
+        save->setEnabled(!environment_.checking() &&
+                         (cudaToolkit->currentIndex() != customToolkit || !nvccPath_->text().trimmed().isEmpty()));
+    };
+    connect(&environment_, &EnvironmentService::changed, save, updateToolchainSave);
+    connect(cudaToolkit, &QComboBox::currentIndexChanged, save, updateToolchainSave);
+    connect(nvccPath_, &QLineEdit::textChanged, save, updateToolchainSave);
+    updateToolchainSave();
+    return compilerCard;
 }
+
 void MainWindow::syncThemeSelector() {
     if (!themeSelector_)
         return;
@@ -974,11 +1121,16 @@ void MainWindow::refreshEnvironment() {
             environmentCards_->setReading(index, QStringLiteral("Обнаружена ошибка"), {}, State::Error);
         }
     };
-    setTool(0, c.available, c.compilerPath, c.compilerVersion);
+    setTool(0, c.available, c.compilerPath,
+            QStringLiteral("%1 · %2").arg(cppStandardName(c.gccCppStandard), c.compilerVersion));
     setTool(1, c.openMp.available, c.openMp.path, c.openMp.version);
     setTool(2, c.mpi.available && c.hasMpiBuildTools(), c.mpi.path, c.mpi.version,
             c.mpi.available && !c.hasMpiBuildTools());
     setTool(3, c.cudaCpu.available, c.cudaCpu.path, c.cudaCpu.version);
+    const auto cudaVersion = c.cudaNative.version.isEmpty()
+                                 ? QString{}
+                                 : QStringLiteral("%1 · %2").arg(c.cudaNative.version, cudaCppStandardName(c.cudaCppStandard));
+    setTool(4, c.cudaNative.available, c.cudaNative.path, cudaVersion);
     if (checking) {
         availability_->setText(QStringLiteral("Проверка окружения…"));
     } else if (c.diagnostic.isEmpty()) {
@@ -988,10 +1140,11 @@ void MainWindow::refreshEnvironment() {
             return available ? QStringLiteral("доступен") : QStringLiteral("недоступен");
         };
         availability_->setText(
-            QStringLiteral("Sequential C++: %1  |  OpenMP: %2  |  MPI: %3  |  CUDA (CPU): %4")
+            QStringLiteral("Sequential C++: %1  |  OpenMP: %2  |  MPI: %3  |  CUDA (CPU): %4  |  CUDA (GPU): %5")
                 .arg(statusWord(c.available), statusWord(execution_.canExecute(Technology::OpenMP, c)),
                      statusWord(execution_.canExecute(Technology::MPI, c)),
-                     statusWord(execution_.canExecute(Technology::CudaTranslator, c))));
+                     statusWord(execution_.canExecute(Technology::CudaTranslator, c)),
+                     statusWord(execution_.canExecute(Technology::CudaNative, c))));
     }
     const auto toolText = [](const QString &name, bool available, const QString &path, const QString &version,
                              const QString &diagnostic) {
@@ -1005,7 +1158,7 @@ void MainWindow::refreshEnvironment() {
     };
     QString diagnostics;
     if (environment_.checking()) {
-        diagnostics = QStringLiteral("Проверяются GCC, OpenMP, MPI Runtime и CUDA-транслятор / CPU…");
+        diagnostics = QStringLiteral("Проверяются GCC, OpenMP, MPI Runtime и оба режима CUDA…");
     } else if (c.diagnostic.isEmpty()) {
         diagnostics = QStringLiteral("Проверка окружения ещё не выполнялась.");
     } else {
@@ -1020,17 +1173,22 @@ void MainWindow::refreshEnvironment() {
                                   : QStringLiteral("\nНужна обёртка компилятора Open MPI (mpic++).");
 #endif
         }
-        const QStringList tools{toolText(QStringLiteral("GCC / C++20"), c.available, c.compilerPath,
+        const auto gccTitle = QStringLiteral("GCC / %1").arg(cppStandardName(c.gccCppStandard));
+        const QStringList tools{toolText(gccTitle, c.available, c.compilerPath,
                                          c.compilerVersion, c.diagnostic),
                                 toolText(QStringLiteral("OpenMP"), c.openMp.available, c.openMp.path,
                                          c.openMp.version, c.openMp.diagnostic),
                                 toolText(QStringLiteral("MPI Runtime"), c.mpi.available, c.mpi.path,
                                          c.mpi.version, mpiDiagnostics),
                                 toolText(QStringLiteral("CUDA-транслятор / CPU"), c.cudaCpu.available,
-                                         c.cudaCpu.path, c.cudaCpu.version, c.cudaCpu.diagnostic)};
+                                         c.cudaCpu.path, c.cudaCpu.version, c.cudaCpu.diagnostic),
+                                toolText(QStringLiteral("CUDA Native / GPU"), c.cudaNative.available,
+                                         c.cudaNative.path, cudaVersion,
+                                         c.cudaNativeDevice.isEmpty()
+                                             ? c.cudaNative.diagnostic
+                                             : c.cudaNative.diagnostic + '\n' + c.cudaNativeDevice)};
         diagnostics = tools.join("\n\n");
     }
-    diagnostics += QStringLiteral("\n\nCUDA Native: следующий выпуск");
     environmentInfo_->setText(diagnostics);
     refreshContext();
 }
@@ -1040,13 +1198,17 @@ void MainWindow::refreshResults() {
     const auto previousId =
         currentRow >= 0 && currentRow < shownResults_.size() ? shownResults_.at(currentRow).id : QString{};
     const auto &experiment = experiments_.current();
-    shownResults_ = history_.list(experiment ? experiment->id : QString{}, &error);
+    const auto experimentId = experiment ? experiment->id : QString{};
+    shownResults_ = history_.list(experimentId, &error);
     analysis_->setRuns(shownResults_);
     historyScope_->setText(experiment ? QStringLiteral("Эксперимент «%1»").arg(experiment->name)
                                       : QStringLiteral("Все эксперименты"));
     historyError_->setText(error);
     historyError_->setVisible(!error.isEmpty());
     historyEmpty_->setVisible(error.isEmpty() && shownResults_.isEmpty());
+    clearHistory_->setEnabled(!shownResults_.isEmpty() || (!error.isEmpty() && history_.count(experimentId) > 0));
+    clearHistory_->setToolTip(experiment ? QStringLiteral("Удалить все записи текущего эксперимента")
+                                        : QStringLiteral("Удалить все записи всех экспериментов"));
     resultsPane_->setVisible(!shownResults_.isEmpty());
     if (!error.isEmpty())
         statusBar()->showMessage(error);
@@ -1098,6 +1260,52 @@ void MainWindow::refreshResults() {
         samplesTable_->hide();
     }
 }
+void MainWindow::showHistoryMenu(const QPoint &position) {
+    const int row = results_->rowAt(position.y());
+    if (row < 0 || row >= shownResults_.size())
+        return;
+    const auto &run = shownResults_.at(row);
+    const auto id = run.id;
+    const auto description = QStringLiteral("Удалить из истории запуск %1 за %2 в эксперименте «%3»?")
+                                 .arg(technologyName(run.technology),
+                                      run.createdAt.toLocalTime().toString("dd.MM.yyyy HH:mm:ss"),
+                                      run.experimentName);
+    results_->setCurrentCell(row, 0);
+    QMenu menu(this);
+    const auto title = QStringLiteral("Удалить запуск");
+    auto *remove = menu.addAction(IconProvider::icon(IconName::Clear), title);
+    if (menu.exec(results_->viewport()->mapToGlobal(position)) != remove ||
+        !confirmHistoryDeletion(this, title, description))
+        return;
+
+    QString error;
+    if (!history_.removeRun(id, &error)) {
+        QMessageBox::warning(this, title, error);
+        return;
+    }
+    refresh();
+    statusBar()->showMessage(QStringLiteral("Запуск удалён из истории"), 5000);
+}
+
+void MainWindow::clearRunHistory() {
+    const auto &experiment = experiments_.current();
+    const auto id = experiment ? experiment->id : QString{};
+    const auto scope = experiment ? QStringLiteral("эксперимента «%1»").arg(experiment->name)
+                                  : QStringLiteral("всех экспериментов");
+    const auto title = QStringLiteral("Очистить историю");
+    if (!confirmHistoryDeletion(this, title,
+                                QStringLiteral("Удалить все записи запусков %1?").arg(scope)))
+        return;
+
+    QString error;
+    if (!history_.clearHistory(id, &error)) {
+        QMessageBox::warning(this, title, error);
+        return;
+    }
+    refresh();
+    statusBar()->showMessage(QStringLiteral("История запусков очищена"), 5000);
+}
+
 void MainWindow::openExperimentFromTable(const QTableWidget *t, int row) {
     if (!t || row < 0 || row >= t->rowCount())
         return;
@@ -1150,7 +1358,8 @@ void MainWindow::createExperiment() {
     if (dialog.exec() != QDialog::Accepted)
         return;
     QString error;
-    if (!experiments_.create(dialog.experimentName(), dialog.description(), dialog.directory(), &error)) {
+    if (!experiments_.create(dialog.experimentName(), dialog.description(), dialog.directory(), &error,
+                             dialog.includeCudaNative())) {
         QMessageBox::warning(this, QStringLiteral("Создание эксперимента"), error);
         return;
     }

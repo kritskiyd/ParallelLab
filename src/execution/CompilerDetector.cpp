@@ -28,15 +28,16 @@ QString probeFailure(const ProcessOutcome &outcome) {
 CompilerDetector::CompilerDetector(QObject *parent) : QObject(parent) {
     connect(&runner_, &ProcessRunner::finished, this, &CompilerDetector::step);
 }
-void CompilerDetector::check(const QString &configuredPath) {
+void CompilerDetector::check(const QString &configuredPath, CppStandard standard) {
     if (busy())
         return;
     configuration_ = {};
+    configuration_.gccCppStandard = standard;
     configuration_.cudaCpu.version = CudaCpuTranslator{}.version();
     configuration_.compilerPath = configuredPath.isEmpty() ? QStandardPaths::findExecutable("g++")
                                                            : QFileInfo(configuredPath).absoluteFilePath();
     if (configuration_.compilerPath.isEmpty() || !QFileInfo(configuration_.compilerPath).isExecutable()) {
-        compilerFailed(QStringLiteral("GCC не найден. Укажите путь к g++ в настройках."));
+        compilerFailed(QStringLiteral("GCC не найден. Укажите путь к g++ в разделе «Окружение»."));
         return;
     }
     phase_ = Phase::IdentifyCompiler;
@@ -46,9 +47,10 @@ void CompilerDetector::check(const QString &configuredPath) {
 }
 void CompilerDetector::compilerFailed(const QString &diagnostic) {
     configuration_.diagnostic = diagnostic;
-    configuration_.openMp.diagnostic = QStringLiteral("Требуется рабочий GCC с поддержкой C++20.");
+    configuration_.openMp.diagnostic = QStringLiteral("Требуется рабочий GCC с поддержкой %1.")
+                                          .arg(cppStandardName(configuration_.gccCppStandard));
     configuration_.cudaCpu.diagnostic =
-        QStringLiteral("Компилятор не прошёл проверку. Укажите рабочий GCC в настройках.");
+        QStringLiteral("Компилятор не прошёл проверку. Укажите рабочий GCC в разделе «Окружение».");
     checkMpi();
 }
 void CompilerDetector::checkCudaCpu() {
@@ -94,7 +96,8 @@ int main() {
         return;
     }
     phase_ = Phase::CompileOpenMp;
-    runner_.start(configuration_.compilerPath, {"-std=c++20", "-fopenmp", "openmp.cpp", "-o", "openmp.exe"},
+    runner_.start(configuration_.compilerPath,
+                  {cppStandardFlag(configuration_.gccCppStandard), "-fopenmp", "openmp.cpp", "-o", "openmp.exe"},
                   temporary_->path(), compilationTimeoutMs, environment_);
 }
 void CompilerDetector::checkMpi() {
@@ -228,16 +231,17 @@ void CompilerDetector::step(const ProcessOutcome &o) {
             return;
         }
         temporary_ = std::make_unique<QTemporaryDir>();
-        if (!temporary_->isValid() ||
-            !writeProbe(
-                temporary_->filePath("probe.cpp"),
-                "#include <span>\n#include <concepts>\nstatic_assert(std::integral<int>);\nint main(){int "
-                "a[]{1,2};return std::span(a).size()==2?0:1;}\n")) {
-            compilerFailed(QStringLiteral("Не удалось записать исходник пробы C++20."));
+        const auto standard = configuration_.gccCppStandard;
+        const QByteArray probe = standard == CppStandard::Cpp20
+            ? "#include <span>\n#include <concepts>\nstatic_assert(std::integral<int>);\n"
+              "int main(){int a[]{1,2};return std::span(a).size()==2?0:1;}\n"
+            : "#include <optional>\nint main(){return std::optional<int>{1}.value()-1;}\n";
+        if (!temporary_->isValid() || !writeProbe(temporary_->filePath("probe.cpp"), probe)) {
+            compilerFailed(QStringLiteral("Не удалось записать исходник пробы %1.").arg(cppStandardName(standard)));
             return;
         }
         phase_ = Phase::CompileCpp;
-        runner_.start(configuration_.compilerPath, {"-std=c++20", "probe.cpp", "-o", "probe.exe"},
+        runner_.start(configuration_.compilerPath, {cppStandardFlag(standard), "probe.cpp", "-o", "probe.exe"},
                       temporary_->path(), compilationTimeoutMs, environment_);
     } else if (phase_ == Phase::CompileCpp) {
         phase_ = Phase::RunCpp;
@@ -245,7 +249,8 @@ void CompilerDetector::step(const ProcessOutcome &o) {
                       environment_);
     } else if (phase_ == Phase::RunCpp) {
         configuration_.available = true;
-        configuration_.diagnostic = QStringLiteral("Компиляция и выполнение C++20 проверены.");
+        configuration_.diagnostic = QStringLiteral("Компиляция и выполнение %1 проверены.")
+                                        .arg(cppStandardName(configuration_.gccCppStandard));
         checkCudaCpu();
     }
 }

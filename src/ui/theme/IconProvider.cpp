@@ -219,6 +219,10 @@ QString IconProvider::resourcePath(IconName name) {
         return QStringLiteral(":/icons/folder.svg");
     case IconName::Code:
         return QStringLiteral(":/icons/code.svg");
+    case IconName::FilePlus:
+        return QStringLiteral(":/icons/file-plus.svg");
+    case IconName::FolderPlus:
+        return QStringLiteral(":/icons/folder-plus.svg");
     }
     return {};
 }

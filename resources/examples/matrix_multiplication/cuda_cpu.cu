@@ -1,4 +1,4 @@
-#include "acceptance_matrix.h"
+#include "parallel_matrix.h"
 #include "cuda_runtime.h"
 
 __global__ void multiply(const double *a, const double *b, double *product, int size) {
@@ -14,10 +14,10 @@ __global__ void multiply(const double *a, const double *b, double *product, int 
 }
 
 int main(int argc, char **argv) {
-    const int size = acceptanceSize(argc, argv);
+    const int size = matrixSize(argc, argv);
     if (size == 0)
         return 2;
-    AcceptanceMatrix matrix(size);
+    ParallelMatrix matrix(size);
     const auto bytes = matrix.a.size() * sizeof(double);
     double *a = nullptr;
     double *b = nullptr;

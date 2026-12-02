@@ -80,9 +80,62 @@ bool RunRepository::save(const RunResult &r, QString *error) {
         return fail(database_.lastError().text());
     return true;
 }
-int RunRepository::count() const {
+int RunRepository::count(const QString &experimentId) const {
     QSqlQuery q(database_);
-    return q.exec("SELECT count(*) FROM runs") && q.next() ? q.value(0).toInt() : 0;
+    if (experimentId.isEmpty())
+        return q.exec("SELECT count(*) FROM runs") && q.next() ? q.value(0).toInt() : 0;
+    q.prepare("SELECT count(*) FROM runs WHERE experiment_id = ?");
+    q.addBindValue(experimentId);
+    return q.exec() && q.next() ? q.value(0).toInt() : 0;
+}
+
+bool RunRepository::removeRun(const QString &runId, QString *error) {
+    if (runId.isEmpty()) {
+        if (error)
+            *error = QStringLiteral("Не указан идентификатор запуска.");
+        return false;
+    }
+    return eraseRuns(QStringLiteral(" WHERE id = ?"), runId, error);
+}
+
+bool RunRepository::clearHistory(const QString &experimentId, QString *error) {
+    const auto filter = experimentId.isEmpty() ? QString{} : QStringLiteral(" WHERE experiment_id = ?");
+    return eraseRuns(filter, experimentId, error);
+}
+
+bool RunRepository::eraseRuns(const QString &filter, const QString &value, QString *error) {
+    if (error)
+        error->clear();
+    if (!database_.transaction()) {
+        if (error)
+            *error = database_.lastError().text();
+        return false;
+    }
+
+    QSqlQuery q(database_);
+    const auto remove = [&](const QString &sql) {
+        if (!q.prepare(sql))
+            return false;
+        if (!value.isEmpty())
+            q.addBindValue(value);
+        return q.exec();
+    };
+    const auto fail = [&](const QSqlError &failure) {
+        if (error)
+            *error = failure.text();
+        q.finish();
+        database_.rollback();
+        return false;
+    };
+    if (!remove(QStringLiteral("DELETE FROM run_samples WHERE run_id IN (SELECT id FROM runs%1)").arg(filter)) ||
+        !remove(QStringLiteral("DELETE FROM runs") + filter) ||
+        !q.exec("DELETE FROM system_snapshots WHERE NOT EXISTS "
+                "(SELECT 1 FROM runs WHERE system_snapshot_id = system_snapshots.id)"))
+        return fail(q.lastError());
+    q.finish();
+    if (!database_.commit())
+        return fail(database_.lastError());
+    return true;
 }
 QVector<RunResult> RunRepository::list(const QString &experimentId, QString *error) const {
     if (error)

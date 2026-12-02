@@ -302,6 +302,21 @@ QPushButton:disabled {
     border-color: {{BORDER}};
 }
 
+QToolButton[explorerAction="true"] {
+    background-color: transparent;
+    border: 1px solid transparent;
+    border-radius: 4px;
+}
+
+QToolButton[explorerAction="true"]:hover:enabled {
+    background-color: {{BUTTON_SECONDARY_HOVER}};
+    border-color: {{BORDER_HOVER}};
+}
+
+QToolButton[explorerAction="true"]:focus {
+    border-color: {{ACCENT}};
+}
+
 /* Secondary Actions (explicitly includes Compile button) */
 QPushButton#compileButton,
 QPushButton#browseExperimentButton,

@@ -8,6 +8,7 @@ class QComboBox;
 class QCheckBox;
 class QFormLayout;
 class QTreeWidget;
+class QToolButton;
 class QSpinBox;
 class QLineEdit;
 class QLabel;
@@ -53,8 +54,12 @@ class WorkspaceWidget : public QWidget {
     };
 
     void openFile(const QString &relative, const std::optional<QString> &preparedText = std::nullopt);
-    void selectImplementation(Technology technology);
-    void showImplementation(const std::optional<QString> &firstSourceText);
+    void updateProjectSelector();
+    void selectImplementation(int index, const QString &path = {});
+    void showImplementation(const std::optional<QString> &firstSourceText, const QString &path = {});
+    void rebuildFileTree(const QString &selectPath = {}, bool preserveExpansion = false);
+    void createExplorerEntry(ExperimentService::EntryKind kind);
+    void addProject();
     bool saveEditor(CodeEditor &editor);
     void previewCudaTranslation();
     void clearOutput();
@@ -62,6 +67,7 @@ class WorkspaceWidget : public QWidget {
     void switchExperiment(const QString &id);
     ExperimentService &experiments_;
     QString experimentId_;
+    QString implementationId_;
     Technology technology_ = Technology::Sequential;
     QHash<QString, RunDraft> runDrafts_;
     QStackedWidget *content_;
@@ -69,6 +75,7 @@ class WorkspaceWidget : public QWidget {
     QTabWidget *editors_;
     QComboBox *technologies_;
     QTreeWidget *files_;
+    QToolButton *newProject_, *newFile_, *newFolder_;
     QTabWidget *consoleTabs_;
     QFormLayout *runForm_;
     QVector<QPlainTextEdit *> consoles_;

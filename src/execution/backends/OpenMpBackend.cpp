@@ -4,8 +4,8 @@ namespace pl {
 bool OpenMpBackend::toolchainAvailable(const ToolchainConfiguration &toolchain) const {
     return toolchain.available && toolchain.openMp.available;
 }
-QStringList OpenMpBackend::compilerFlags() const {
-    auto flags = SequentialBackend::compilerFlags();
+QStringList OpenMpBackend::compilerFlags(const ToolchainConfiguration &toolchain) const {
+    auto flags = SequentialBackend::compilerFlags(toolchain);
     flags.append("-fopenmp");
     return flags;
 }

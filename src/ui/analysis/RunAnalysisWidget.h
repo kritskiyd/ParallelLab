@@ -16,11 +16,11 @@ class RunAnalysisWidget : public QWidget {
 
   private:
     struct PlotRow {
-        Technology technology;
-        int size;
-        std::optional<int> workers;
-        std::optional<double> time, speedup, efficiency;
+        int runIndex;
+        const RunResult *baseline;
+        std::optional<double> speedup, efficiency;
         bool comparableAtSameSize, comparableAtDifferentSizes;
+        QString baselineIssue;
     };
 
     void updateSelection();

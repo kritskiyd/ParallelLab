@@ -9,9 +9,9 @@ bool CudaCpuBackend::toolchainAvailable(const ToolchainConfiguration &toolchain)
     return toolchain.available && toolchain.cudaCpu.available;
 }
 
-QStringList CudaCpuBackend::compilerFlags() const {
-    auto flags = SequentialBackend::compilerFlags();
-    flags.replaceInStrings("-std=c++20", "-std=c++17");
+QStringList CudaCpuBackend::compilerFlags(const ToolchainConfiguration &toolchain) const {
+    auto flags = SequentialBackend::compilerFlags(toolchain);
+    flags[0] = cppStandardFlag(CppStandard::Cpp17);
     return flags;
 }
 

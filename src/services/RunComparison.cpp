@@ -32,7 +32,8 @@ bool hasKnownSystem(const SystemSnapshot &snapshot) {
 
 bool supportsComparison(Technology technology) {
     return technology == Technology::Sequential || technology == Technology::OpenMP ||
-           technology == Technology::MPI || technology == Technology::CudaTranslator;
+           technology == Technology::MPI || technology == Technology::CudaTranslator ||
+           technology == Technology::CudaNative;
 }
 
 QString measurementIssue(const RunResult &result) {
@@ -60,22 +61,33 @@ QString comparisonIssue(const RunResult &reference, const RunResult &result, boo
         return QStringLiteral("Записи относятся к разным экспериментам.");
     const auto &base = reference.configuration;
     const auto &configuration = result.configuration;
-    if ((!allowDifferentSizes && base.size != configuration.size) ||
-        base.arguments != configuration.arguments)
-        return QStringLiteral("Различаются N или аргументы запуска.");
+    if (!allowDifferentSizes && base.size != configuration.size)
+        return QStringLiteral("Различается размер задачи (N = %1 и N = %2).").arg(base.size).arg(configuration.size);
+    if (base.arguments != configuration.arguments)
+        return QStringLiteral("Различаются аргументы запуска.");
     if (base.repetitions != configuration.repetitions)
         return QStringLiteral("Различается число повторов.");
     if (base.environment != configuration.environment)
         return QStringLiteral("Различаются среды выполнения.");
     const auto &left = reference.snapshot;
     const auto &right = result.snapshot;
+    const bool leftGpu = reference.technology == Technology::CudaNative;
+    const bool rightGpu = result.technology == Technology::CudaNative;
+    const auto leftDevice = left.toolVersions.value("cudaDevice").toString();
+    const auto rightDevice = right.toolVersions.value("cudaDevice").toString();
     if (!hasKnownSystem(left) || !hasKnownSystem(right) || reference.compilerVersion.isEmpty() ||
         result.compilerVersion.isEmpty())
         return QStringLiteral("Недостаточно сведений о системе или компиляторе.");
     if (left.cpuModel != right.cpuModel || left.logicalCores != right.logicalCores ||
         left.architecture != right.architecture || left.osName != right.osName ||
-        left.osVersion != right.osVersion || reference.compilerVersion != result.compilerVersion)
-        return QStringLiteral("Различаются система или версия GCC.");
+        left.osVersion != right.osVersion)
+        return QStringLiteral("Различаются характеристики системы.");
+    if ((leftGpu && leftDevice.isEmpty()) || (rightGpu && rightDevice.isEmpty()))
+        return QStringLiteral("Не сохранены сведения об устройстве CUDA.");
+    if (leftGpu && rightGpu && leftDevice != rightDevice)
+        return QStringLiteral("Различаются устройства или драйверы CUDA.");
+    if (leftGpu == rightGpu && reference.compilerVersion != result.compilerVersion)
+        return QStringLiteral("Различаются версии компилятора.");
     return {};
 }
 

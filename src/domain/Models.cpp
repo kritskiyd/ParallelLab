@@ -3,6 +3,12 @@
 #include <QUuid>
 #include <algorithm>
 namespace pl {
+CudaCppStandard cudaCppStandardFromValue(int value) {
+    return value == 20 ? CudaCppStandard::Cpp20 : CudaCppStandard::Cpp17;
+}
+QString cppStandardName(CppStandard standard) {
+    return QStringLiteral("C++%1").arg(static_cast<int>(standard));
+}
 QString newId() {
     return QUuid::createUuid().toString(QUuid::WithoutBraces);
 }

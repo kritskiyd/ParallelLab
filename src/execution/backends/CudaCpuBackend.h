@@ -8,6 +8,6 @@ class CudaCpuBackend final : public SequentialBackend {
     bool toolchainAvailable(const ToolchainConfiguration &toolchain) const override;
     BuildSources prepareBuild(const QString &directory, const QStringList &paths,
                               const RunConfiguration &configuration) const override;
-    QStringList compilerFlags() const override;
+    QStringList compilerFlags(const ToolchainConfiguration &toolchain) const override;
 };
 } // namespace pl

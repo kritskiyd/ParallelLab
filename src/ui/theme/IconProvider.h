@@ -31,7 +31,9 @@ enum class IconName {
     ChevronDown,
     Close,
     Folder,
-    Code
+    Code,
+    FilePlus,
+    FolderPlus
 };
 
 class IconProvider final {

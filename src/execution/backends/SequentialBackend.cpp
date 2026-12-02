@@ -8,12 +8,12 @@ QString SequentialBackend::executableName() {
     return QStringLiteral("program");
 #endif
 }
-QStringList SequentialBackend::compilerFlags() const {
-    return {"-std=c++20", "-O2", "-Wall", "-Wextra"};
+QStringList SequentialBackend::compilerFlags(const ToolchainConfiguration &toolchain) const {
+    return {cppStandardFlag(toolchain.gccCppStandard), "-O2", "-Wall", "-Wextra"};
 }
 ProcessCommand SequentialBackend::compileCommand(const ToolchainConfiguration &toolchain,
                                                  const QStringList &sources, const QString &directory) const {
-    QStringList args = compilerFlags();
+    QStringList args = compilerFlags(toolchain);
     args.append(sources);
     args << "-o" << executableName();
     return {toolchain.compilerPath, args, directory};

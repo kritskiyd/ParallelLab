@@ -1,5 +1,6 @@
 #pragma once
 #include <QDateTime>
+#include <QHash>
 #include <QJsonObject>
 #include <QMetaType>
 #include <QStringList>
@@ -9,6 +10,17 @@
 
 namespace pl {
 enum class Technology { Sequential, OpenMP, MPI, CudaTranslator, CudaNative };
+enum class CppStandard { Cpp17 = 17, Cpp20 = 20 };
+using CudaCppStandard = CppStandard;
+CudaCppStandard cudaCppStandardFromValue(int value);
+QString cppStandardName(CppStandard standard);
+inline QString cudaCppStandardName(CudaCppStandard standard) { return cppStandardName(standard); }
+inline CppStandard gccCppStandardFromValue(int value) {
+    return value == 17 ? CppStandard::Cpp17 : CppStandard::Cpp20;
+}
+inline QString cppStandardFlag(CppStandard standard) {
+    return QStringLiteral("-std=") + cppStandardName(standard).toLower();
+}
 enum class ExecutionEnvironment { Native, Docker };
 enum class ExecutionState { Idle, Compiling, Running, Completed, Failed, Cancelled, TimedOut };
 QString technologyName(Technology technology);
@@ -20,6 +32,10 @@ struct Implementation {
     QString id;
     Technology technology = Technology::Sequential;
     QStringList sourceFiles;
+    QStringList sourceDirectories{};
+    QString name{};
+    QString displayName() const { return name.isEmpty() ? technologyName(technology) : name; }
+    bool operator==(const Implementation &) const = default;
 };
 struct Experiment {
     QString id, name, description;
@@ -71,7 +87,11 @@ struct ToolchainConfiguration {
     QString compilerPath, compilerVersion;
     bool available = false;
     QString diagnostic;
-    Capability openMp, mpi, cudaCpu;
+    Capability openMp, mpi, cudaCpu, cudaNative;
+    QHash<QString, QString> cudaNativeEnvironment;
+    QString cudaNativeDevice;
+    CudaCppStandard cudaCppStandard = CudaCppStandard::Cpp17;
+    CppStandard gccCppStandard = CppStandard::Cpp20;
     QString mpiCompilerWrapper, mpiIncludeDirectory, mpiLibraryFile;
     bool hasMpiBuildTools() const {
         return !mpiCompilerWrapper.isEmpty() || (!mpiIncludeDirectory.isEmpty() && !mpiLibraryFile.isEmpty());

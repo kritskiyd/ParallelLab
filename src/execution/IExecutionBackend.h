@@ -31,7 +31,7 @@ class IExecutionBackend {
         }
         return input;
     }
-    virtual QStringList compilerFlags() const = 0;
+    virtual QStringList compilerFlags(const ToolchainConfiguration &toolchain) const = 0;
     virtual ProcessCommand compileCommand(const ToolchainConfiguration &toolchain, const QStringList &sources,
                                           const QString &directory) const = 0;
     virtual ProcessCommand runCommand(const QString &directory, const RunConfiguration &configuration,

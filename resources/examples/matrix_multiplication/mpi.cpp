@@ -1,15 +1,15 @@
-#include "acceptance_matrix.h"
+#include "parallel_matrix.h"
 #include <mpi.h>
 
 int main(int argc, char **argv) {
-    const int size = acceptanceSize(argc, argv);
+    const int size = matrixSize(argc, argv);
     if (size == 0)
         return 2;
     MPI_Init(&argc, &argv);
     int rank = 0, workers = 0;
     MPI_Comm_rank(MPI_COMM_WORLD, &rank);
     MPI_Comm_size(MPI_COMM_WORLD, &workers);
-    AcceptanceMatrix matrix(size);
+    ParallelMatrix matrix(size);
     for (int row = rank; row < size; row += workers)
         matrix.multiplyRow(row);
     std::vector<double> reduced(matrix.product.size());

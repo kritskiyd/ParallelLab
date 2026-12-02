@@ -1,5 +1,6 @@
 #include "Application.h"
 #include "execution/backends/CudaCpuBackend.h"
+#include "execution/backends/CudaNativeBackend.h"
 #include "execution/backends/MpiBackend.h"
 #include "execution/backends/OpenMpBackend.h"
 #include "execution/backends/SequentialBackend.h"
@@ -46,6 +47,7 @@ bool Application::initialize(const QString &dataDirectory, const QString &compil
     execution_->addBackend(std::make_unique<OpenMpBackend>());
     execution_->addBackend(std::make_unique<MpiBackend>());
     execution_->addBackend(std::make_unique<CudaCpuBackend>());
+    execution_->addBackend(std::make_unique<CudaNativeBackend>());
     history_ = std::make_unique<RunHistoryService>(*runRepository_);
     system_ = std::make_unique<SystemInfoService>();
     const ThemeMode themeMode =
@@ -55,8 +57,12 @@ bool Application::initialize(const QString &dataDirectory, const QString &compil
                                            *settings_);
     if (settings_->contains("geometry"))
         window_->restoreGeometry(settings_->value("geometry").toByteArray());
-    QTimer::singleShot(0, environment_.get(),
-                       [this] { environment_->check(settings_->value("compilerPath").toString()); });
+    QTimer::singleShot(0, environment_.get(), [this] {
+        environment_->check(settings_->value("compilerPath").toString(),
+                            settings_->value("nvccPath").toString(),
+                            cudaCppStandardFromValue(settings_->value("cudaCppStandard").toInt()),
+                            gccCppStandardFromValue(settings_->value("gccCppStandard").toInt()));
+    });
     qCInfo(applicationLog) << "Application initialized";
     return true;
 }

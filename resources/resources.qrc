@@ -22,6 +22,8 @@
     <file>icons/close.svg</file>
     <file>icons/folder.svg</file>
     <file>icons/code.svg</file>
+    <file>icons/file-plus.svg</file>
+    <file>icons/folder-plus.svg</file>
     <file>icons/ui/chevron-down-light.svg</file>
     <file>icons/ui/chevron-down-dark.svg</file>
     <file>icons/ui/chevron-down-disabled.svg</file>
@@ -33,6 +35,11 @@
     <file>icons/ui/close-accent.svg</file>
     <file>icons/ui/check-black.svg</file>
     <file>examples/matrix_multiplication/sequential.cpp</file>
+    <file>examples/matrix_multiplication/cuda_native.cu</file>
+    <file>examples/matrix_multiplication/parallel_matrix.h</file>
+    <file>examples/matrix_multiplication/openmp.cpp</file>
+    <file>examples/matrix_multiplication/mpi.cpp</file>
+    <file>examples/matrix_multiplication/cuda_cpu.cu</file>
     <file>cuda-cpu/parallellab_cuda_cpu.h</file>
     <file alias="defaults.json">../config/defaults.json</file>
   </qresource>

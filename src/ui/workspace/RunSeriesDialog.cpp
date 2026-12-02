@@ -63,8 +63,9 @@ QString parallelismText(const RunConfiguration &configuration, Technology techno
         };
         return QStringLiteral("Grid %1, Block %2").arg(dimensions(launch.grid), dimensions(launch.block));
     }
-    return technology == Technology::CudaTranslator ? QStringLiteral("Grid и Block из исходника")
-                                                    : QStringLiteral("—");
+    return technology == Technology::CudaTranslator || technology == Technology::CudaNative
+               ? QStringLiteral("Grid и Block из исходника")
+               : QStringLiteral("—");
 }
 } // namespace
 
@@ -89,7 +90,8 @@ RunSeriesDialog::RunSeriesDialog(ExecutionService &execution, const Experiment &
     implementations_->setAccessibleName(choose->text());
     implementations_->setMaximumHeight(104);
     for (const auto &implementation : experiment_.implementations) {
-        auto *item = new QListWidgetItem(technologyName(implementation.technology), implementations_);
+        auto *item = new QListWidgetItem(implementation.displayName(), implementations_);
+        item->setToolTip(technologyName(implementation.technology));
         const bool available = execution.canExecute(implementation.technology, toolchain_);
         item->setCheckState(implementation.id == selectedImplementationId && available ? Qt::Checked
                                                                                        : Qt::Unchecked);
@@ -198,7 +200,7 @@ void RunSeriesDialog::rebuildPlan() {
     if (series_.state() != SeriesState::Ready)
         return;
     QVector<SeriesStep> basePlan;
-    QHash<QString, Technology> technologies;
+    QHash<QString, const Implementation *> projects;
     table_->setRowCount(0);
     for (int index = 0; index < implementations_->count(); ++index) {
         if (implementations_->item(index)->checkState() != Qt::Checked)
@@ -216,7 +218,7 @@ void RunSeriesDialog::rebuildPlan() {
         if (implementation.technology != Technology::CudaTranslator)
             configuration.cudaLaunch.reset();
         basePlan.append({implementation.id, configuration});
-        technologies.insert(implementation.id, implementation.technology);
+        projects.insert(implementation.id, &implementation);
     }
 
     const auto parameter = static_cast<SeriesParameter>(parameter_->currentData().toInt());
@@ -239,12 +241,12 @@ void RunSeriesDialog::rebuildPlan() {
     plannedExecutions_ = 0;
     for (const auto &step : plan_) {
         const auto &configuration = step.configuration;
-        const auto technology = technologies.value(step.implementationId);
+        const auto *project = projects.value(step.implementationId);
         plannedExecutions_ += configuration.repetitions;
         const int row = table_->rowCount();
         table_->insertRow(row);
-        const QStringList cells{technologyName(technology), QString::number(configuration.size),
-                                parallelismText(configuration, technology),
+        const QStringList cells{project->displayName(), QString::number(configuration.size),
+                                parallelismText(configuration, project->technology),
                                 QString::number(configuration.repetitions),
                                 stepText(SeriesStepState::Planned)};
         for (int column = 0; column < cells.size(); ++column) {

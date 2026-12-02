@@ -21,6 +21,7 @@
 #include "ui/workspace/WorkspaceWidget.h"
 #include <QCheckBox>
 #include <QComboBox>
+#include <QContextMenuEvent>
 #include <QCryptographicHash>
 #include <QDialogButtonBox>
 #include <QDir>
@@ -28,11 +29,13 @@
 #include <QFile>
 #include <QFileDialog>
 #include <QFontInfo>
+#include <QInputDialog>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QLabel>
 #include <QLineEdit>
 #include <QListWidget>
+#include <QMenu>
 #include <QMessageBox>
 #include <QPlainTextEdit>
 #include <QProgressBar>
@@ -48,7 +51,9 @@
 #include <QTemporaryDir>
 #include <QTextEdit>
 #include <QTimer>
+#include <QToolButton>
 #include <QTreeWidget>
+#include <QTreeWidgetItemIterator>
 #include <QtTest>
 #include <algorithm>
 #include <functional>
@@ -79,6 +84,13 @@ namespace {
 bool writeBytes(const QString &path, const QByteArray &bytes) {
     QFile file(path);
     return file.open(QIODevice::WriteOnly | QIODevice::Truncate) && file.write(bytes) == bytes.size();
+}
+
+QTreeWidgetItem *explorerItem(QTreeWidget *tree, const QString &path, int role = Qt::UserRole) {
+    for (QTreeWidgetItemIterator it(tree); *it; ++it)
+        if ((*it)->data(0, role).isValid() && (*it)->data(0, role).toString() == path)
+            return *it;
+    return nullptr;
 }
 
 QJsonObject candidateManifest(const QString &implementationId = newId()) {
@@ -189,6 +201,19 @@ RunResult comparisonRecord(Technology technology, double milliseconds) {
         run.configuration.mpiProcesses = 2;
     return run;
 }
+
+RunResult historyRecord(const Experiment &experiment, const QDateTime &createdAt, const QString &output) {
+    auto run = comparisonRecord(Technology::Sequential, 10.0);
+    run.experimentId = experiment.id;
+    run.implementationId = experiment.implementations.first().id;
+    run.createdAt = createdAt;
+    run.snapshot.id = newId();
+    run.snapshot.capturedAt = createdAt;
+    run.sourceHash = QStringLiteral("hash");
+    run.sourceDirectory = experiment.directory;
+    run.standardOutput = output;
+    return run;
+}
 } // namespace
 
 class ParallelLabTests : public QObject {
@@ -290,6 +315,190 @@ class ParallelLabTests : public QObject {
         QVERIFY(QFileInfo::exists(QDir(e.directory).filePath("experiment.json")));
         QCOMPARE(e.implementations.size(), 1);
         QCOMPARE(fixture_->experiments.list().size(), 1);
+    }
+    void cudaNativeExperimentPersistsItsImplementation() {
+        QVERIFY2(fixture_->service->create("GPU", "", fixture_->temp.path(), &fixture_->error, true),
+                 qPrintable(fixture_->error));
+        const auto experiment = *fixture_->service->current();
+        QCOMPARE(experiment.formatVersion, 2);
+        QCOMPARE(experiment.implementations.size(), 2);
+        QCOMPARE(experiment.implementations.last().technology, Technology::CudaNative);
+        const auto &implementation = experiment.implementations.last();
+        const auto source = fixture_->service->readSource(implementation.sourceFiles.first(), &fixture_->error);
+        QVERIFY(source.contains("multiply<<<grid, block>>>"));
+        QVERIFY(source.contains("verification=OK"));
+        const auto edited = source + QStringLiteral("\n// CUDA experiment\n");
+        QVERIFY2(fixture_->service->saveSource(implementation.sourceFiles.first(), edited, &fixture_->error),
+                 qPrintable(fixture_->error));
+        const auto path = QDir(experiment.directory).filePath("experiment.json");
+        ExperimentService reopened(fixture_->experiments);
+        QVERIFY2(reopened.open(path, &fixture_->error), qPrintable(fixture_->error));
+        QCOMPARE(reopened.current()->implementations.last().id, implementation.id);
+        QCOMPARE(reopened.current()->implementations.last().technology, Technology::CudaNative);
+        QCOMPARE(reopened.readSource(implementation.sourceFiles.first(), &fixture_->error), edited);
+        QCOMPARE(fixture_->experiments.list().size(), 1);
+    }
+    void missingNvccIsIndependentOfGcc() {
+        EnvironmentService environment;
+        const auto missing = fixture_->temp.filePath("missing-nvcc");
+        environment.check(compiler_.compilerPath, missing);
+        QTRY_VERIFY_WITH_TIMEOUT(!environment.checking(), 60000);
+        const auto &toolchain = environment.toolchain();
+        QCOMPARE(toolchain.available, compiler_.available);
+        QVERIFY(!toolchain.cudaNative.available);
+        QCOMPARE(toolchain.cudaNative.path, missing);
+        QVERIFY(toolchain.cudaNative.diagnostic.contains(missing));
+    }
+    void listsCudaToolkitsAndRestoresSavedStandard() {
+#ifdef Q_OS_WIN
+        const auto nvcc = QStringLiteral("bin/nvcc.exe");
+#else
+        const auto nvcc = QStringLiteral("bin/nvcc");
+#endif
+        const QDir root(fixture_->temp.path());
+        const auto first = root.filePath("v98.1");
+        const auto second = root.filePath("v99.2");
+        for (const auto &path : {first, second}) {
+            QVERIFY(QDir(path).mkpath("bin"));
+            const auto compiler = QDir(path).filePath(nvcc);
+            QVERIFY(writeBytes(compiler, "test fixture"));
+#ifndef Q_OS_WIN
+            QVERIFY(QFile::setPermissions(compiler, QFile::permissions(compiler) | QFileDevice::ExeOwner));
+#endif
+        }
+        const auto oldCudaPath = qgetenv("CUDA_PATH");
+        const auto oldSecondPath = qgetenv("CUDA_PATH_V99_2");
+        const auto restorePaths = qScopeGuard([&] {
+            if (oldCudaPath.isNull())
+                qunsetenv("CUDA_PATH");
+            else
+                qputenv("CUDA_PATH", oldCudaPath);
+            if (oldSecondPath.isNull())
+                qunsetenv("CUDA_PATH_V99_2");
+            else
+                qputenv("CUDA_PATH_V99_2", oldSecondPath);
+        });
+        qputenv("CUDA_PATH", QFile::encodeName(first));
+        qputenv("CUDA_PATH_V99_2", QFile::encodeName(second));
+        const auto firstCompiler = QFileInfo(QDir(first).filePath(nvcc)).canonicalFilePath();
+        const auto secondCompiler = QFileInfo(QDir(second).filePath(nvcc)).canonicalFilePath();
+        {
+            ExperimentWindow ui(*fixture_);
+            ui.window.show();
+            ui.window.setPage(6);
+            auto *toolkits = ui.window.findChild<QComboBox *>("cudaToolkitSelector");
+            auto *standards = ui.window.findChild<QComboBox *>("cudaCppStandardSelector");
+            auto *gccStandard = ui.window.findChild<QComboBox *>("gccCppStandardSelector");
+            auto *custom = ui.window.findChild<QLineEdit *>("nvccPath");
+            auto *diagnostics = ui.window.findChild<QLabel *>("environmentDiagnostics");
+            auto *save = diagnostics->parentWidget()->findChild<QPushButton *>("primaryButton");
+            QVERIFY(toolkits && toolkits->isVisible() && standards && gccStandard && custom && save);
+            QCOMPARE(toolkits->currentIndex(), 0);
+            QVERIFY(toolkits->findData(firstCompiler) > 0);
+            const int selected = toolkits->findData(secondCompiler);
+            QVERIFY(selected > 0);
+            QCOMPARE(toolkits->itemText(selected), QStringLiteral("CUDA 99.2"));
+            toolkits->setCurrentIndex(toolkits->count() - 1);
+            QVERIFY(custom->isVisible());
+            QVERIFY(!save->isEnabled());
+            toolkits->setCurrentIndex(selected);
+            QVERIFY(!custom->isVisible());
+            QCOMPARE(standards->currentData().toInt(), 17);
+            QCOMPARE(gccStandard->currentData().toInt(), 20);
+            gccStandard->setCurrentIndex(gccStandard->findData(17));
+            standards->setCurrentIndex(standards->findData(20));
+            QTest::mouseClick(save, Qt::LeftButton);
+            QCOMPARE(ui.settings.value("nvccPath").toString(), secondCompiler);
+            QCOMPARE(ui.settings.value("cudaCppStandard").toInt(), 20);
+            QCOMPARE(ui.settings.value("gccCppStandard").toInt(), 17);
+            ui.settings.sync();
+            QTRY_VERIFY_WITH_TIMEOUT(!ui.environment.checking(), 15000);
+            QCOMPARE(ui.environment.toolchain().cudaNative.path, secondCompiler);
+            QCOMPARE(ui.environment.toolchain().cudaCppStandard, CudaCppStandard::Cpp20);
+            QCOMPARE(ui.environment.toolchain().gccCppStandard, CppStandard::Cpp17);
+            QVERIFY(diagnostics->text().contains(QStringLiteral("GCC / C++17")));
+        }
+        ExperimentWindow reopened(*fixture_);
+        QCOMPARE(reopened.window.findChild<QComboBox *>("cudaToolkitSelector")->currentData().toString(),
+                 secondCompiler);
+        QCOMPARE(reopened.window.findChild<QComboBox *>("cudaCppStandardSelector")->currentData().toInt(), 20);
+        QCOMPARE(reopened.window.findChild<QComboBox *>("gccCppStandardSelector")->currentData().toInt(), 17);
+    }
+    void cudaNativeWorkspaceUsesInstalledToolkit() {
+        const auto requiredCompiler = qEnvironmentVariable("PARALLELLAB_TEST_NVCC");
+        const auto compiledStandard = cudaCppStandardFromValue(qEnvironmentVariableIntValue("PARALLELLAB_TEST_CUDA_CPP"));
+        const auto cppName = cudaCppStandardName(compiledStandard);
+        const auto standardFlag = QStringLiteral("-std=") + cppName.toLower();
+        const QDir data(fixture_->temp.path());
+        const auto missingGcc = data.filePath("missing-g++");
+        {
+            QSettings settings(data.filePath("settings.ini"), QSettings::IniFormat);
+            settings.setValue("trustedCodeAccepted", true);
+            settings.setValue("nvccPath", requiredCompiler);
+            settings.setValue("cudaCppStandard", static_cast<int>(compiledStandard));
+            settings.sync();
+        }
+        Application application;
+        QVERIFY2(application.initialize(data.path(), missingGcc, &fixture_->error),
+                 qPrintable(fixture_->error));
+        QVERIFY2(application.experiments()->create("CUDA Native", "", data.path(), &fixture_->error, true),
+                 qPrintable(fixture_->error));
+        auto *window = application.window();
+        window->show();
+        window->setPage(2);
+        auto *toolkits = window->findChild<QComboBox *>("cudaToolkitSelector");
+        auto *technologies = window->findChild<QComboBox *>("implementationSelector");
+        auto *diagnostics = window->findChild<QLabel *>("environmentDiagnostics");
+        auto *run = window->findChild<QPushButton *>("runButton");
+        auto *compile = window->findChild<QPushButton *>("compileButton");
+        auto *console = window->findChild<QTabWidget *>("consoleTabs");
+        QVERIFY(toolkits && technologies && diagnostics && run && compile && console);
+        QTest::keyClick(technologies, Qt::Key_End);
+        QCOMPARE(technologies->currentData().toInt(), static_cast<int>(Technology::CudaNative));
+        QVERIFY(!run->isEnabled());
+        QTRY_VERIFY_WITH_TIMEOUT(diagnostics->text().contains(QStringLiteral("CUDA Native / GPU")), 120000);
+        if (requiredCompiler.isEmpty() && !run->isEnabled()) {
+            QVERIFY(diagnostics->text().contains(QStringLiteral("CUDA Native / GPU — недоступно")));
+            QCOMPARE(toolkits->currentIndex(), 0);
+            if (installedCudaToolkitCompilers().isEmpty())
+                QCOMPARE(toolkits->currentText(), QStringLiteral("CUDA Toolkit не обнаружен"));
+            else
+                QVERIFY(toolkits->currentText().contains(QStringLiteral("Ошибка проверки"), Qt::CaseInsensitive));
+            QVERIFY(!compile->isEnabled());
+            return;
+        }
+        QVERIFY2(run->isEnabled(), qPrintable(diagnostics->text()));
+        QVERIFY(compile->isEnabled());
+        QVERIFY(diagnostics->text().contains(QStringLiteral("Пробное ядро CUDA выполнено на GPU.")));
+        QVERIFY(diagnostics->text().contains(cppName));
+        QTest::mouseClick(compile, Qt::LeftButton);
+        const auto *build = qobject_cast<QPlainTextEdit *>(console->widget(2));
+        QVERIFY(build);
+        QTRY_VERIFY_WITH_TIMEOUT(compile->isEnabled(), 45000);
+        QVERIFY2(build->toPlainText().contains(QStringLiteral("Компиляция: Успешно.")),
+                 qPrintable(build->toPlainText()));
+        QVERIFY(build->toPlainText().contains(standardFlag));
+        QTest::mouseClick(run, Qt::LeftButton);
+        const auto *output = qobject_cast<QPlainTextEdit *>(console->widget(0));
+        QVERIFY(output);
+        QTRY_VERIFY_WITH_TIMEOUT(run->isEnabled(), 45000);
+        QVERIFY2(output->toPlainText().contains("verification=OK"), qPrintable(output->toPlainText()));
+        window->setPage(3);
+        const auto *details = window->findChild<QPlainTextEdit *>("resultDetails");
+        QVERIFY(details);
+        QTRY_VERIFY_WITH_TIMEOUT(details->toPlainText().contains(QStringLiteral("Версия nvcc:")), 10000);
+        QVERIFY(details->toPlainText().contains(QStringLiteral("Среда выполнения кода CUDA: GPU")));
+        QVERIFY(details->toPlainText().contains(QStringLiteral("Устройство CUDA:")));
+        QVERIFY(details->toPlainText().contains(standardFlag));
+        if (!requiredCompiler.isEmpty())
+            QVERIFY(QDir::fromNativeSeparators(details->toPlainText())
+                        .contains(QDir::fromNativeSeparators(requiredCompiler), Qt::CaseInsensitive));
+        else {
+            const auto version = details->toPlainText().section(QStringLiteral("Версия nvcc: "), 1)
+                                     .section('\n', 0, 0);
+            QCOMPARE(toolkits->currentText(), QStringLiteral("CUDA %1 (автовыбор)").arg(version));
+            QVERIFY(toolkits->currentData().toString().isEmpty());
+        }
     }
     void compileOnlyDoesNotPopulateRunHistory_data() {
         QTest::addColumn<QString>("source");
@@ -698,6 +907,9 @@ class ParallelLabTests : public QObject {
         QVERIFY(diagnostics);
         QVERIFY(diagnostics->text().contains(QStringLiteral("ещё не выполнялась")));
         ui.environment.check(compiler_.compilerPath);
+        auto *toolkits = ui.window.findChild<QComboBox *>("cudaToolkitSelector");
+        QVERIFY(toolkits);
+        QCOMPARE(toolkits->currentText(), QStringLiteral("Проверка CUDA Toolkit…"));
         QTRY_VERIFY_WITH_TIMEOUT(!ui.environment.checking(), 60000);
         const auto checked = ui.environment.toolchain();
         QVERIFY2(checked.available, qPrintable(checked.diagnostic));
@@ -1960,7 +2172,7 @@ int main() {
         QVERIFY(conditions->text().contains(QStringLiteral("виртуальные"), Qt::CaseInsensitive));
         QVERIFY(conditions->text().contains("N = 128"));
     }
-    void speedupRequiresExplicitComparableSequentialBaseline() {
+    void speedupSupportsExplicitBaselineWhenSeveralMatch() {
         const auto sequential = comparisonRecord(Technology::Sequential, 12.0);
         const auto anotherBase = comparisonRecord(Technology::Sequential, 18.0);
         const auto openMp = comparisonRecord(Technology::OpenMP, 6.0);
@@ -1999,7 +2211,9 @@ int main() {
         QCOMPARE(comparison->item(2, 5)->text(), QString("3.000"));
         available->item(1, 0)->setCheckState(Qt::Unchecked);
         QCOMPARE(baseline->currentIndex(), 0);
-        QCOMPARE(comparison->item(1, 5)->text(), QStringLiteral("—"));
+        QCOMPARE(comparison->item(1, 5)->text(), QStringLiteral("2.000"));
+        available->item(0, 0)->setCheckState(Qt::Unchecked);
+        QCOMPARE(comparison->item(0, 5)->text(), QStringLiteral("—"));
     }
     void efficiencyUsesRecordedWorkersOnlyForOpenMpAndMpi() {
         const auto base = comparisonRecord(Technology::Sequential, 12.0);
@@ -2027,7 +2241,7 @@ int main() {
         QVERIFY(available && comparison && baseline);
         for (int row = 0; row < available->rowCount(); ++row)
             available->item(row, 0)->setCheckState(Qt::Checked);
-        QCOMPARE(comparison->item(1, 6)->text(), QStringLiteral("—"));
+        QCOMPARE(comparison->item(1, 6)->text(), QStringLiteral("50.000"));
         baseline->setCurrentIndex(baseline->findData(base.id));
         QVERIFY(comparison->item(1, 2)->text().contains(QStringLiteral("p = 4 (потоки)")));
         QVERIFY(comparison->item(2, 2)->text().contains(QStringLiteral("p = 2 (процессы)")));
@@ -2075,7 +2289,7 @@ int main() {
         QCOMPARE(chart->points().size(), 1);
         QCOMPARE(chart->points().first().value, QPointF(2, 6));
         yAxis->setCurrentIndex(1);
-        QVERIFY(chart->points().isEmpty());
+        QCOMPARE(chart->points().size(), 1);
         baseline->setCurrentIndex(baseline->findData(base.id));
         QCOMPARE(chart->points().size(), 1);
         QCOMPARE(chart->points().first().value, QPointF(2, 2));
@@ -2110,8 +2324,8 @@ int main() {
         for (int row = 0; row < available->rowCount(); ++row)
             available->item(row, 0)->setCheckState(Qt::Checked);
         yAxis->setCurrentIndex(1);
-        QVERIFY(chart->points().isEmpty());
-        QCOMPARE(table->item(1, 5)->text(), QStringLiteral("—"));
+        QCOMPARE(chart->points().size(), 3);
+        QCOMPARE(table->item(1, 5)->text(), QStringLiteral("4.000"));
         baseline->setCurrentIndex(baseline->findData(base.id));
         const std::array speeds{4.0, 3.0, 2.0};
         QCOMPARE(chart->points().size(), 3);
@@ -2131,8 +2345,79 @@ int main() {
         QCOMPARE(table->item(4, 6)->text(), QStringLiteral("—"));
         QVERIFY(!chart->legend().contains("CUDA"));
         baseline->setCurrentIndex(0);
+        QCOMPARE(chart->points().size(), 2);
+        QCOMPARE(table->item(2, 6)->text(), QStringLiteral("50.000"));
+    }
+
+    void chartMatchesEachCudaRunToItsOwnSize() {
+        auto sequential100 = comparisonRecord(Technology::Sequential, 60.0);
+        sequential100.configuration.size = 100;
+        sequential100.implementationId = "sequential";
+        auto sequential500 = sequential100;
+        sequential500.id = newId();
+        sequential500.configuration.size = 500;
+        sequential500.representativeTimeMs = 300.0;
+        sequential500.samples.front().executionTimeMs = 300.0;
+        sequential500.seriesId = "paired-series";
+        auto cuda500 = comparisonRecord(Technology::CudaNative, 150.0);
+        cuda500.configuration.size = 500;
+        cuda500.implementationId = "cuda";
+        cuda500.seriesId = sequential500.seriesId;
+        cuda500.compilerVersion = "nvcc fixture";
+        cuda500.snapshot.toolVersions["cudaDevice"] = "GPU fixture";
+        auto cuda100 = cuda500;
+        cuda100.id = newId();
+        cuda100.configuration.size = 100;
+        cuda100.representativeTimeMs = 75.0;
+        cuda100.samples.front().executionTimeMs = 75.0;
+        auto secondBase500 = sequential500;
+        secondBase500.id = newId();
+        secondBase500.seriesId = "other-series";
+        auto secondCuda = cuda100;
+        secondCuda.id = newId();
+        secondCuda.implementationId = "other-cuda-project";
+
+        RunAnalysisWidget widget;
+        widget.setRuns({sequential100, cuda500, sequential500, cuda100, secondBase500, secondCuda});
+        auto *available = widget.findChild<QTableWidget *>("analysisAvailableRuns");
+        auto *comparison = widget.findChild<QTableWidget *>("analysisComparison");
+        auto *chart = widget.findChild<RunChartWidget *>("analysisChart");
+        auto *metric = widget.findChild<QComboBox *>("analysisVerticalAxis");
+        auto *baseline = widget.findChild<QComboBox *>("analysisBaseline");
+        auto *summary = widget.findChild<QLabel *>("analysisPointCount");
+        QVERIFY(available && comparison && chart && metric && baseline && summary);
+        const auto choose = [&](int row) { available->item(row, 0)->setCheckState(Qt::Checked); };
+        choose(0);
+        choose(1);
+        QCOMPARE(chart->points().size(), 2);
+        QCOMPARE(chart->points().at(0).value, QPointF(100, 60));
+        QCOMPARE(chart->points().at(1).value, QPointF(500, 150));
+        QVERIFY(summary->text().contains(QStringLiteral("одинаковом N")));
+        metric->setCurrentIndex(1);
         QVERIFY(chart->points().isEmpty());
-        QCOMPARE(table->item(2, 6)->text(), QStringLiteral("—"));
+        QVERIFY(chart->accessibleDescription().contains(QStringLiteral("с N = 500")));
+        QCOMPARE(comparison->item(1, 5)->text(), QStringLiteral("—"));
+
+        choose(2);
+        choose(3);
+        choose(4);
+        choose(5);
+        QCOMPARE(chart->points().size(), 3);
+        QCOMPARE(chart->points().at(0).value, QPointF(500, 2));
+        QCOMPARE(chart->points().at(1).value, QPointF(100, 0.8));
+        QCOMPARE(chart->points().at(2).value, QPointF(100, 0.8));
+        QCOMPARE(chart->points().at(1).curveKey, chart->points().at(0).curveKey);
+        QVERIFY(chart->points().at(2).curveKey != chart->points().at(1).curveKey);
+        QCOMPARE(comparison->item(1, 5)->text(), QStringLiteral("2.000"));
+        QVERIFY(comparison->item(1, 5)->toolTip().contains(QStringLiteral("N = 500")));
+
+        baseline->setCurrentIndex(baseline->findData(sequential100.id));
+        QCOMPARE(chart->points().size(), 2);
+        QCOMPARE(comparison->item(1, 5)->text(), QStringLiteral("—"));
+        baseline->setCurrentIndex(0);
+        metric->setCurrentIndex(2);
+        QVERIFY(chart->points().isEmpty());
+        QVERIFY(chart->accessibleDescription().contains(QStringLiteral("OpenMP или MPI")));
     }
     void mvpAcceptsMatrixWorkflowAcrossAllBackends() {
         if (!compiler_.available || !compiler_.mpi.available || !compiler_.hasMpiBuildTools())
@@ -2157,16 +2442,16 @@ int main() {
             const char *directory;
             const char *source;
         };
-        const std::array variants{Variant{Technology::OpenMP, "openmp", "acceptance_openmp.cpp"},
-                                  Variant{Technology::MPI, "mpi", "acceptance_mpi.cpp"},
-                                  Variant{Technology::CudaTranslator, "cuda", "acceptance_cuda.cu"}};
+        const std::array variants{Variant{Technology::OpenMP, "openmp", "openmp.cpp"},
+                                  Variant{Technology::MPI, "mpi", "mpi.cpp"},
+                                  Variant{Technology::CudaTranslator, "cuda", "cuda_cpu.cu"}};
         auto implementations = manifest["implementations"].toArray();
         for (const auto &variant : variants) {
             const QString source = QString::fromLatin1(variant.source);
             const auto relative = QString::fromLatin1(variant.directory) + '/' + source;
-            const auto header = QString::fromLatin1(variant.directory) + "/acceptance_matrix.h";
-            QVERIFY(copyResource(":/test-fixtures/" + source, relative));
-            QVERIFY(copyResource(":/test-fixtures/acceptance_matrix.h", header));
+            const auto header = QString::fromLatin1(variant.directory) + "/parallel_matrix.h";
+            QVERIFY(copyResource(":/examples/matrix_multiplication/" + source, relative));
+            QVERIFY(copyResource(":/examples/matrix_multiplication/parallel_matrix.h", header));
             implementations.append(QJsonObject{{"id", newId()},
                                                {"technology", int(variant.technology)},
                                                {"sourceFiles", QJsonArray{relative, header}}});
@@ -2234,6 +2519,9 @@ int main() {
             QVERIFY(diagnostics && diagnostics->isVisible());
             auto *checkEnvironment = diagnostics->parentWidget()->findChild<QPushButton *>("primaryButton");
             QVERIFY(checkEnvironment && checkEnvironment->isVisible() && checkEnvironment->isEnabled());
+            auto *gccStandard = window->findChild<QComboBox *>("gccCppStandardSelector");
+            QVERIFY(gccStandard && gccStandard->isVisible());
+            gccStandard->setCurrentIndex(gccStandard->findData(17));
             QTest::mouseClick(checkEnvironment, Qt::LeftButton);
             QVERIFY(diagnostics->text().startsWith(QStringLiteral("Проверяются")));
             QVERIFY(!run->isEnabled());
@@ -2242,7 +2530,7 @@ int main() {
             const QString report = diagnostics->text();
             const auto sections = report.split(QStringLiteral("\n\n"));
             for (const QString &tool :
-                 {QStringLiteral("GCC / C++20"), QStringLiteral("OpenMP"), QStringLiteral("MPI Runtime"),
+                 {QStringLiteral("GCC / C++17"), QStringLiteral("OpenMP"), QStringLiteral("MPI Runtime"),
                   QStringLiteral("CUDA-транслятор / CPU")}) {
                 const auto headline = tool + QStringLiteral(" — доступно\n");
                 const auto section =
@@ -2350,6 +2638,7 @@ int main() {
             QCOMPARE(run.seriesId, seriesId);
             QCOMPARE(run.configuration.size, 8);
             QCOMPARE(run.samples.size(), 2);
+            QVERIFY(run.compilerFlags.contains("-std=c++17"));
             QCOMPARE(run.standardOutput.count("checksum=4872"), 2);
             QVERIFY2(measurementIssue(run).isEmpty(), qPrintable(measurementIssue(run)));
             QVERIFY(QDir(run.sourceDirectory).exists());
@@ -2450,6 +2739,122 @@ int main() {
         QVERIFY(details->toPlainText().contains(failed.seriesId));
         QCOMPARE(ui.history.count(), 2);
     }
+    void historyMenuRemovesClickedRunAndClearsCurrentScope() {
+        QVERIFY(fixture_->create());
+        const auto first = *fixture_->service->current();
+        QVERIFY(fixture_->service->create("Second experiment", {}, fixture_->temp.path(), &fixture_->error));
+        const auto second = *fixture_->service->current();
+        const auto now = QDateTime::currentDateTimeUtc();
+        const auto older = historyRecord(first, now.addSecs(-60), QStringLiteral("Older result"));
+        const auto newer = historyRecord(first, now, QStringLiteral("Newer result"));
+        const auto other = historyRecord(second, now, QStringLiteral("Another experiment result"));
+        for (const auto &run : {older, newer, other})
+            QVERIFY2(fixture_->runs.save(run, &fixture_->error), qPrintable(fixture_->error));
+        const auto manifest = QDir(first.directory).filePath("experiment.json");
+        QVERIFY(fixture_->service->open(manifest, &fixture_->error));
+
+        ExperimentWindow ui(*fixture_);
+        ui.window.show();
+        ui.window.setPage(3);
+        auto *table = ui.window.findChild<QTableWidget *>("resultsTable");
+        auto *details = ui.window.findChild<QPlainTextEdit *>("resultDetails");
+        auto *samples = ui.window.findChild<QTableWidget *>("samplesTable");
+        auto *analysis = ui.window.findChild<QTableWidget *>("analysisAvailableRuns");
+        auto *clear = ui.window.findChild<QPushButton *>("clearRunHistoryButton");
+        QVERIFY(table && details && samples && analysis && clear);
+        QCOMPARE(table->rowCount(), 2);
+        QCOMPARE(analysis->rowCount(), 2);
+        QVERIFY(clear->isEnabled());
+        QCOMPARE(table->currentRow(), 0);
+
+        const auto answer = [&](bool contextMenu, QMessageBox::StandardButton reply) {
+            QString question;
+            QTimer driver;
+            connect(&driver, &QTimer::timeout, &driver, [&] {
+                if (auto *popup = qobject_cast<QMenu *>(QApplication::activePopupWidget())) {
+                    if (popup->actions().size() == 1) {
+                        popup->setActiveAction(popup->actions().first());
+                        QTest::keyClick(popup, Qt::Key_Return);
+                    } else {
+                        popup->close();
+                    }
+                } else if (auto *dialog = qobject_cast<QMessageBox *>(QApplication::activeModalWidget())) {
+                    question = dialog->text();
+                    if (auto *button = dialog->button(reply))
+                        button->click();
+                    else
+                        dialog->reject();
+                }
+            });
+            driver.start(5);
+            if (contextMenu) {
+                auto *viewport = table->viewport();
+                const auto point = table->visualItemRect(table->item(1, 0)).center();
+                QContextMenuEvent event(QContextMenuEvent::Mouse, point, viewport->mapToGlobal(point));
+                QApplication::sendEvent(viewport, &event);
+            } else {
+                QTest::mouseClick(clear, Qt::LeftButton);
+            }
+            return question;
+        };
+        const auto olderDate = older.createdAt.toLocalTime().toString("dd.MM.yyyy HH:mm:ss");
+        QVERIFY(answer(true, QMessageBox::Cancel).contains(olderDate));
+        QCOMPARE(fixture_->runs.count(), 3);
+        QVERIFY(answer(true, QMessageBox::Yes).contains(olderDate));
+        QCOMPARE(fixture_->runs.count(), 2);
+        QCOMPARE(fixture_->runs.list(first.id).first().id, newer.id);
+        QCOMPARE(table->rowCount(), 1);
+        QCOMPARE(analysis->rowCount(), 1);
+        QCOMPARE(samples->rowCount(), 1);
+        QVERIFY(details->toPlainText().contains(newer.standardOutput));
+
+        QVERIFY(answer(false, QMessageBox::Cancel).contains(first.name));
+        QCOMPARE(table->rowCount(), 1);
+        QVERIFY(answer(false, QMessageBox::Yes).contains(first.name));
+        QCOMPARE(table->rowCount(), 0);
+        QCOMPARE(analysis->rowCount(), 0);
+        QCOMPARE(samples->rowCount(), 0);
+        QVERIFY(details->toPlainText().isEmpty());
+        QVERIFY(!clear->isEnabled());
+        QCOMPARE(fixture_->runs.list().first().id, other.id);
+        QVERIFY(QFileInfo::exists(manifest));
+
+        fixture_->service->closeCurrent();
+        QVERIFY(clear->isEnabled());
+        QCOMPARE(table->rowCount(), 1);
+        QVERIFY(answer(false, QMessageBox::Yes).contains(QStringLiteral("всех экспериментов")));
+        QCOMPARE(table->rowCount(), 0);
+        DatabaseManager reopened;
+        QVERIFY2(reopened.open(fixture_->temp.filePath("catalog.sqlite"), &fixture_->error),
+                 qPrintable(fixture_->error));
+        QCOMPARE(RunRepository(reopened.database()).count(), 0);
+        QCOMPARE(ExperimentRepository(reopened.database()).list().size(), 2);
+    }
+
+    void failedHistoryRemovalRollsBackRunsAndMeasurements() {
+        QVERIFY(fixture_->create());
+        const auto experiment = *fixture_->service->current();
+        const auto run = historyRecord(experiment, QDateTime::currentDateTimeUtc(), QStringLiteral("Keep result"));
+        QVERIFY2(fixture_->runs.save(run, &fixture_->error), qPrintable(fixture_->error));
+        QSqlQuery query(fixture_->db.database());
+        QVERIFY(query.exec("CREATE TRIGGER reject_snapshot_delete BEFORE DELETE ON system_snapshots "
+                           "BEGIN SELECT RAISE(ABORT, 'snapshot delete rejected'); END"));
+        QVERIFY(!fixture_->runs.clearHistory(experiment.id, &fixture_->error));
+        QVERIFY(fixture_->error.contains("snapshot delete rejected"));
+        const auto retained = fixture_->runs.list(experiment.id);
+        QCOMPARE(retained.size(), 1);
+        QCOMPARE(retained.first().samples.size(), 1);
+        QCOMPARE(retained.first().snapshot.id, run.snapshot.id);
+
+        QVERIFY(query.exec("DROP TRIGGER reject_snapshot_delete"));
+        QVERIFY2(fixture_->runs.removeRun(run.id, &fixture_->error), qPrintable(fixture_->error));
+        QVERIFY(query.exec("SELECT (SELECT count(*) FROM runs), (SELECT count(*) FROM run_samples), "
+                           "(SELECT count(*) FROM system_snapshots)"));
+        QVERIFY(query.next());
+        for (int column = 0; column < 3; ++column)
+            QCOMPARE(query.value(column).toInt(), 0);
+    }
+
     void resultDetailsUseStoredMeasurementsAndReportDamage() {
         if (!compiler_.available)
             QSKIP("GCC unavailable");
@@ -2709,6 +3114,206 @@ int main() {
             }
         }
     }
+    void explorerCreatesEntriesAndSwitchesToNewProject() {
+        QVERIFY(fixture_->create());
+        const auto project = *fixture_->service->current();
+        const QDir projectDirectory(project.directory);
+        ExperimentWindow ui(*fixture_);
+        ui.settings.setValue("experimentsDirectory", fixture_->temp.path());
+        ui.window.show();
+        ui.window.setPage(2);
+        auto *tree = ui.window.findChild<QTreeWidget *>("fileTree");
+        auto *tabs = ui.window.findChild<QTabWidget *>("editorTabs");
+        auto *newFolder = ui.window.findChild<QToolButton *>("newProjectFolder");
+        auto *newFile = ui.window.findChild<QToolButton *>("newProjectFile");
+        auto *newProject = ui.window.findChild<QPushButton *>("newWorkspaceProject");
+        QVERIFY(tree && tabs && newFolder && newFile && newProject);
+        auto *main = qobject_cast<CodeEditor *>(tabs->currentWidget());
+        QVERIFY(main);
+        main->appendPlainText("// Draft before creating files");
+        const auto draft = main->toPlainText();
+
+        const auto enterName = [&](QToolButton *button, const QString &name, bool accept = true) {
+            bool seen = false;
+            QTimer modal;
+            connect(&modal, &QTimer::timeout, &modal, [&] {
+                if (auto *dialog = qobject_cast<QInputDialog *>(QApplication::activeModalWidget())) {
+                    seen = true;
+                    dialog->setTextValue(name);
+                    accept ? dialog->accept() : dialog->reject();
+                } else if (auto *warning = qobject_cast<QMessageBox *>(QApplication::activeModalWidget())) {
+                    warning->reject();
+                }
+            });
+            modal.start(5);
+            QTest::mouseClick(button, Qt::LeftButton);
+            modal.stop();
+            return seen;
+        };
+        QVERIFY(enterName(newFolder, "include"));
+        QVERIFY(QFileInfo(projectDirectory.filePath("src/sequential/include")).isDir());
+        QCOMPARE(tree->currentItem()->text(0), QString("include"));
+        QVERIFY(enterName(newFile, "cancelled.hpp", false));
+        QVERIFY(!QFileInfo::exists(projectDirectory.filePath("src/sequential/include/cancelled.hpp")));
+        QVERIFY(enterName(newFile, "helper.hpp"));
+        const QString headerPath = "src/sequential/include/helper.hpp";
+        QVERIFY(QFileInfo(projectDirectory.filePath(headerPath)).isFile());
+        QCOMPARE(tree->currentItem(), explorerItem(tree, headerPath));
+        QCOMPARE(tree->currentItem()->parent()->text(0), QString("include"));
+        QCOMPARE(tabs->count(), 2);
+        QCOMPARE(main->toPlainText(), draft);
+        QVERIFY(main->document()->isModified());
+        auto *header = qobject_cast<CodeEditor *>(tabs->currentWidget());
+        QVERIFY(header && header != main);
+        header->insertPlainText("#pragma once\n");
+        QVERIFY(ui.window.findChild<WorkspaceWidget *>()->saveAll());
+
+        tree->setCurrentItem(tree->topLevelItem(0));
+        QVERIFY(enterName(newFolder, "empty"));
+        const QString manifest = projectDirectory.filePath("experiment.json");
+        fixture_->service->closeCurrent();
+        QVERIFY2(fixture_->service->open(manifest, &fixture_->error), qPrintable(fixture_->error));
+        QVERIFY(explorerItem(tree, "src/sequential/empty", Qt::UserRole + 1));
+        QVERIFY(explorerItem(tree, headerPath));
+        QCOMPARE(fixture_->service->readSource(headerPath, &fixture_->error), QString("#pragma once\n"));
+
+        bool hasTaskPicker = true;
+        bool hasLabelSpacing = false;
+        QTimer createDialog;
+        connect(&createDialog, &QTimer::timeout, &createDialog, [&] {
+            auto *dialog = qobject_cast<ExperimentDialog *>(QApplication::activeModalWidget());
+            if (!dialog) {
+                if (auto *warning = qobject_cast<QMessageBox *>(QApplication::activeModalWidget()))
+                    warning->reject();
+                return;
+            }
+            hasTaskPicker = !dialog->findChildren<QComboBox *>().isEmpty();
+            const auto *base = dialog->findChild<QLabel *>("baseImplementationLabel");
+            const auto *cuda = dialog->findChild<QCheckBox *>("createCudaNative");
+            hasLabelSpacing = base && cuda &&
+                              cuda->mapTo(dialog, QPoint{}).y() - base->mapTo(dialog, QPoint(0, base->height())).y() >= 8;
+            dialog->findChild<QLineEdit *>("experimentName")->setText(QStringLiteral("Другой проект"));
+            dialog->findChild<QDialogButtonBox *>()->button(QDialogButtonBox::Save)->click();
+            if (dialog->isVisible())
+                dialog->reject();
+        });
+        createDialog.start(5);
+        QTest::mouseClick(newProject, Qt::LeftButton);
+        createDialog.stop();
+        QVERIFY(!hasTaskPicker && hasLabelSpacing);
+        QVERIFY(fixture_->service->current());
+        QVERIFY(fixture_->service->current()->id != project.id);
+        QCOMPARE(tree->topLevelItem(0)->text(0), QStringLiteral("Решение «Другой проект»"));
+    }
+
+    void explorerRejectsUnsafeNamesAndRollsBackFailedEntries() {
+        QVERIFY(fixture_->create());
+        const auto project = *fixture_->service->current();
+        const auto implementation = project.implementations.first().id;
+        const QDir root(project.directory);
+        const auto file = ExperimentService::EntryKind::File;
+        const auto directory = ExperimentService::EntryKind::Directory;
+        const auto original = fixture_->service->readSource("src/sequential/main.cpp", &fixture_->error);
+        for (const auto &name : {"../bad.cpp", "bad/name.txt", "CON.hpp", "main.cpp"}) {
+            QVERIFY(fixture_->service->createEntry(implementation, "src/sequential", name, file,
+                                                    &fixture_->error).isEmpty());
+            QVERIFY(!fixture_->error.isEmpty());
+        }
+        QVERIFY(fixture_->service->createEntry(implementation, "..", "outside.txt", file, &fixture_->error).isEmpty());
+        QVERIFY(!QFileInfo::exists(root.filePath("../outside.txt")));
+        QCOMPARE(fixture_->service->readSource("src/sequential/main.cpp", &fixture_->error), original);
+        QSqlQuery trigger(fixture_->db.database());
+        QVERIFY(trigger.exec("CREATE TRIGGER fail_explorer BEFORE UPDATE ON experiments "
+                             "BEGIN SELECT RAISE(ABORT, 'test explorer failure'); END"));
+        QVERIFY(fixture_->service->createEntry(implementation, {}, "partial.txt", file, &fixture_->error).isEmpty());
+        QVERIFY(!QFileInfo::exists(root.filePath("partial.txt")));
+        QVERIFY(fixture_->service->createEntry(implementation, {}, "partial", directory, &fixture_->error).isEmpty());
+        QVERIFY(!QFileInfo::exists(root.filePath("partial")));
+        QVERIFY(fixture_->service->addProject("Partial MPI", Technology::MPI, &fixture_->error).isEmpty());
+        QVERIFY(root.entryList({"project-*"}, QDir::Dirs).isEmpty());
+        QCOMPARE(fixture_->service->current()->formatVersion, 1);
+        QCOMPARE(fixture_->service->current()->implementations.first().sourceFiles,
+                 project.implementations.first().sourceFiles);
+        QVERIFY(trigger.exec("DROP TRIGGER fail_explorer"));
+        QVERIFY2(fixture_->service->open(root.filePath("experiment.json"), &fixture_->error),
+                 qPrintable(fixture_->error));
+        QCOMPARE(fixture_->service->current()->implementations.first().sourceFiles,
+                 project.implementations.first().sourceFiles);
+        QVERIFY(fixture_->service->current()->implementations.first().sourceDirectories.isEmpty());
+    }
+
+    void explorerAddsProjectsAndSwitchesById() {
+        QVERIFY(fixture_->create());
+        const auto initial = *fixture_->service->current();
+        ExperimentWindow ui(*fixture_);
+        ui.window.show();
+        ui.window.setPage(2);
+        auto *workspace = ui.window.findChild<WorkspaceWidget *>();
+        auto *add = workspace->findChild<QToolButton *>("addSolutionProject");
+        auto *tree = workspace->findChild<QTreeWidget *>("fileTree");
+        auto *tabs = workspace->findChild<QTabWidget *>("editorTabs");
+        auto *draft = qobject_cast<CodeEditor *>(tabs->currentWidget());
+        draft->appendPlainText("// unsaved source");
+        const auto draftText = draft->toPlainText();
+        QTimer driver;
+        connect(&driver, &QTimer::timeout, &driver, [&] {
+            auto *dialog = qobject_cast<QDialog *>(QApplication::activeModalWidget());
+            if (!dialog || dialog->objectName() != "addProjectDialog")
+                return;
+            driver.stop();
+            auto *technology = dialog->findChild<QComboBox *>("projectTechnology");
+            technology->setCurrentIndex(technology->findData(int(Technology::MPI)));
+            dialog->findChild<QLineEdit *>("projectName")->setText(QStringLiteral("MPI по строкам"));
+            dialog->findChild<QDialogButtonBox *>()->button(QDialogButtonBox::Save)->click();
+        });
+        driver.start(5);
+        QTest::mouseClick(add, Qt::LeftButton);
+        QCOMPARE(fixture_->service->current()->id, initial.id);
+        QCOMPARE(fixture_->service->current()->formatVersion, 2);
+        QCOMPARE(fixture_->service->current()->implementations.size(), 2);
+        QCOMPARE(fixture_->service->current()->implementations.first(), initial.implementations.first());
+        const auto mpi = fixture_->service->current()->implementations.last();
+        QCOMPARE(mpi.name, QStringLiteral("MPI по строкам"));
+        QCOMPARE(mpi.technology, Technology::MPI);
+        QCOMPARE(mpi.sourceFiles.size(), 2);
+        QCOMPARE(tree->topLevelItem(0)->childCount(), 2);
+        QCOMPARE(draft->toPlainText(), draftText);
+        QVERIFY(draft->document()->isModified());
+        auto *mpiFile = explorerItem(tree, mpi.sourceFiles.first());
+        QVERIFY(mpiFile);
+
+        QTimer::singleShot(0, this, [] {
+            if (auto *message = qobject_cast<QMessageBox *>(QApplication::activeModalWidget()))
+                message->button(QMessageBox::Cancel)->click();
+        });
+        tree->itemActivated(mpiFile, 0);
+        QCOMPARE(workspace->selectedImplementation()->id, initial.implementations.first().id);
+        QCOMPARE(tabs->currentWidget(), draft);
+        QVERIFY(workspace->saveAll());
+        tree->itemActivated(mpiFile, 0);
+        QCOMPARE(workspace->selectedImplementation()->id, mpi.id);
+        QCOMPARE(tabs->currentWidget()->property("relativePath").toString(), mpi.sourceFiles.first());
+
+        const auto alternate = fixture_->service->addProject("MPI alternative", Technology::MPI, &fixture_->error);
+        QVERIFY2(!alternate.isEmpty(), qPrintable(fixture_->error));
+        QVERIFY(alternate != mpi.id);
+        QVERIFY(fixture_->service->addProject("  MPI alternative  ", Technology::MPI, &fixture_->error).isEmpty());
+        const auto cuda = fixture_->service->addProject("GPU", Technology::CudaNative, &fixture_->error);
+        QVERIFY2(!cuda.isEmpty(), qPrintable(fixture_->error));
+        QVERIFY(fixture_->service->current()->implementations.last().sourceFiles.first().endsWith(".cu"));
+        const auto expected = fixture_->service->current()->implementations;
+        const QDir root(initial.directory);
+        fixture_->service->closeCurrent();
+        QVERIFY2(fixture_->service->open(root.filePath("experiment.json"), &fixture_->error),
+                 qPrintable(fixture_->error));
+        QCOMPARE(fixture_->service->current()->implementations, expected);
+        QCOMPARE(tree->topLevelItem(0)->childCount(), 4);
+        tree->itemActivated(tree->topLevelItem(0)->child(2), 0);
+        QCOMPARE(workspace->selectedImplementation()->id, alternate);
+        QCOMPARE(fixture_->service->readSource(initial.implementations.first().sourceFiles.first(), &fixture_->error),
+                 draftText);
+    }
+
     void workspaceSavesSeveralFiles() {
         const QString firstPath = "cpu/main.cpp";
         const QString secondPath = "helpers/main.cpp";
@@ -2731,11 +3336,15 @@ int main() {
         auto *tabs = ui.window.findChild<QTabWidget *>("editorTabs");
         auto *tree = ui.window.findChild<QTreeWidget *>("fileTree");
         QCOMPARE(tabs->count(), 1);
-        QCOMPARE(tree->topLevelItem(0)->childCount(), 2);
+        QCOMPARE(tree->topLevelItem(0)->childCount(), 1);
+        QCOMPARE(tree->topLevelItem(0)->child(0)->childCount(), 2);
         auto *first = qobject_cast<CodeEditor *>(tabs->currentWidget());
         QVERIFY(first);
         QCOMPARE(first->toPlainText(), QString("// first file\n"));
-        tree->setCurrentItem(tree->topLevelItem(0)->child(1));
+        auto *secondItem = explorerItem(tree, secondPath);
+        QVERIFY(secondItem);
+        QCOMPARE(secondItem->parent()->text(0), QString("helpers"));
+        tree->setCurrentItem(secondItem);
         QTest::keyClick(tree, Qt::Key_Return);
         QCOMPARE(tabs->count(), 2);
         auto *second = qobject_cast<CodeEditor *>(tabs->currentWidget());
@@ -2748,7 +3357,10 @@ int main() {
         second->appendPlainText(QStringLiteral("// Правка второго файла"));
         QVERIFY(tabs->tabText(0).endsWith(" *"));
         QVERIFY(tabs->tabText(1).endsWith(" *"));
-        tree->setCurrentItem(tree->topLevelItem(0)->child(0));
+        auto *firstItem = explorerItem(tree, firstPath);
+        QVERIFY(firstItem);
+        QCOMPARE(firstItem->parent()->text(0), QString("cpu"));
+        tree->setCurrentItem(firstItem);
         QTest::keyClick(tree, Qt::Key_Return);
         QCOMPARE(tabs->currentWidget(), first);
         QCOMPARE(tabs->count(), 2);
@@ -2883,7 +3495,7 @@ int main() {
             QTest::keyClick(selector, Qt::Key_Down);
             QCOMPARE(selector->currentIndex(), index);
             QCOMPARE(tree->topLevelItemCount(), 1);
-            QCOMPARE(tree->topLevelItem(0)->text(0), technologyName(static_cast<Technology>(index)));
+            QCOMPARE(tree->topLevelItem(0)->childCount(), directories.size());
             QCOMPARE(tabs->count(), 1);
             QVERIFY(editor());
             QCOMPARE(editor()->toPlainText(), QString("// %1\n").arg(directories[index]));
@@ -2939,7 +3551,7 @@ int main() {
         QTest::keyClick(selector, Qt::Key_Down);
         QCOMPARE(selector->currentIndex(), int(Technology::OpenMP));
         QCOMPARE(tabs->count(), 0);
-        QVERIFY(tree->topLevelItem(0)->text(0).contains(QStringLiteral("отсутствует")));
+        QCOMPARE(tree->topLevelItem(0)->child(0)->text(0), technologyName(Technology::Sequential));
         QVERIFY(!ui.window.findChild<QPushButton *>("runButton")->isEnabled());
         QTest::keyClick(selector, Qt::Key_Home);
         QCOMPARE(tabs->count(), 1);
@@ -3324,7 +3936,7 @@ int main() {
         QCOMPARE(run->isEnabled(), hasBaseline);
         if (!hasBaseline) {
             auto *tree = ui.window.findChild<QTreeWidget *>("fileTree");
-            QCOMPARE(tree->topLevelItem(0)->text(0), QStringLiteral("База сравнения отсутствует"));
+            QCOMPARE(tree->topLevelItem(0)->child(0)->text(0), technologyName(Technology::OpenMP));
             QCOMPARE(ui.window.findChild<QTabWidget *>("editorTabs")->count(), 0);
             QCOMPARE(ui.history.count(), 0);
             return;
@@ -3397,7 +4009,8 @@ int main() {
     }
     void rejectInvalidV2Implementation_data() {
         QTest::addColumn<QString>("problem");
-        for (const auto *problem : {"technology", "id", "duplicate-path", "missing-file", "native-cuda"})
+        for (const auto *problem :
+             {"name", "id", "duplicate-path", "missing-file", "native-cuda-without-cu", "unknown-technology"})
             QTest::newRow(problem) << QString::fromLatin1(problem);
     }
     void rejectInvalidV2Implementation() {
@@ -3413,16 +4026,18 @@ int main() {
         auto implementations = manifest["implementations"].toArray();
         const auto first = implementations.first().toObject();
         QJsonObject second{{"id", newId()}, {"technology", 1}, {"sourceFiles", QJsonArray{"omp.cpp"}}};
-        if (problem == "technology")
-            second["technology"] = 0;
+        if (problem == "name")
+            second["name"] = 0;
         else if (problem == "id")
             second["id"] = first.value("id").toString().toUpper();
         else if (problem == "duplicate-path")
             second["sourceFiles"] = QJsonArray{"./main.cpp"};
         else if (problem == "missing-file")
             second["sourceFiles"] = QJsonArray{"missing.cpp"};
-        else
+        else if (problem == "native-cuda-without-cu")
             second["technology"] = static_cast<int>(Technology::CudaNative);
+        else
+            second["technology"] = static_cast<int>(Technology::CudaNative) + 1;
         implementations.append(second);
         manifest["implementations"] = implementations;
         const auto path = root.filePath("experiment.json");
@@ -3487,7 +4102,7 @@ int main() {
         QCOMPARE(nav->currentRow(), 2);
         QVERIFY(!empty->isVisible());
         QCOMPARE(files->topLevelItemCount(), 1);
-        QCOMPARE(files->topLevelItem(0)->child(0)->text(0), QString("main.cpp"));
+        QVERIFY(explorerItem(files, "src/sequential/main.cpp"));
         auto *editor = qobject_cast<CodeEditor *>(editors->currentWidget());
         QVERIFY(editor);
         editor->appendPlainText("// temporary draft");
@@ -3922,7 +4537,7 @@ int main() {
         QCOMPARE(selector->count(), 1);
         QCOMPARE(list->rowCount(), 1);
         QCOMPARE(list->item(0, 0)->text(), name);
-        QCOMPARE(files->topLevelItem(0)->child(0)->text(0), QString("main.cpp"));
+        QVERIFY(explorerItem(files, implementation.sourceFiles.first()));
         auto *reopenedEditor = qobject_cast<CodeEditor *>(tabs->currentWidget());
         QVERIFY(reopenedEditor);
         QCOMPARE(reopenedEditor->toPlainText(), code);

@@ -8,7 +8,11 @@ class RunHistoryService {
     QVector<RunResult> list(const QString &experimentId = {}, QString *error = nullptr) const {
         return repository_.list(experimentId, error);
     }
-    int count() const { return repository_.count(); }
+    int count(const QString &experimentId = {}) const { return repository_.count(experimentId); }
+    bool removeRun(const QString &runId, QString *error) { return repository_.removeRun(runId, error); }
+    bool clearHistory(const QString &experimentId, QString *error) {
+        return repository_.clearHistory(experimentId, error);
+    }
 
   private:
     RunRepository &repository_;

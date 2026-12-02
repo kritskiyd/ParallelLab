@@ -39,6 +39,7 @@ class MainWindow : public QMainWindow {
     QWidget *makeEnvironment();
     QWidget *makeSystem();
     QWidget *makeSettings();
+    QWidget *makeToolchainSettings(QPushButton *check);
     bool canSwitchExperiment();
     bool selectedImplementationAvailable() const;
     void createExperiment();
@@ -56,6 +57,8 @@ class MainWindow : public QMainWindow {
     void refreshExperimentSelector(const QVector<Experiment> &experiments);
     void selectCurrentExperiment();
     void refreshResults();
+    void showHistoryMenu(const QPoint &position);
+    void clearRunHistory();
     void fillExperiments(QTableWidget *table, const QVector<Experiment> &experiments);
     void syncThemeSelector();
     ExperimentService &experiments_;
@@ -72,6 +75,7 @@ class MainWindow : public QMainWindow {
     QComboBox *selector_;
     QComboBox *themeSelector_ = nullptr;
     QPushButton *openCurrent_;
+    QPushButton *clearHistory_;
     QLabel *context_, *experimentCount_, *runCount_, *availability_, *environmentInfo_, *systemInfo_;
     InspectionPanel *systemCards_, *environmentCards_;
     QLabel *recentExperimentsEmpty_ = nullptr, *recentRunsEmpty_ = nullptr, *experimentsEmpty_ = nullptr;
@@ -82,6 +86,7 @@ class MainWindow : public QMainWindow {
     QTableWidget *samplesTable_;
     QPlainTextEdit *resultDetails_;
     QLineEdit *compilerPath_;
+    QLineEdit *nvccPath_;
     QVector<RunResult> shownResults_;
 };
 } // namespace pl

@@ -3,8 +3,8 @@
 #include <iostream>
 #include <vector>
 
-struct AcceptanceMatrix {
-    explicit AcceptanceMatrix(int dimension)
+struct ParallelMatrix {
+    explicit ParallelMatrix(int dimension)
         : size(dimension), a(size * size), b(size * size), product(size * size) {
         for (int row = 0; row < size; ++row)
             for (int column = 0; column < size; ++column) {
@@ -39,7 +39,7 @@ struct AcceptanceMatrix {
     std::vector<double> a, b, product;
 };
 
-inline int acceptanceSize(int argc, char **argv) {
-    const int size = argc > 1 ? std::atoi(argv[1]) : 0;
-    return size >= 1 && size <= 256 ? size : 0;
+inline int matrixSize(int argc, char **argv) {
+    const int size = argc > 1 ? std::atoi(argv[1]) : 100;
+    return size >= 1 && size <= 4096 ? size : 0;
 }

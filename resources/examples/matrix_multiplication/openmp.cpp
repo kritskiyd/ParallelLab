@@ -1,11 +1,11 @@
-#include "acceptance_matrix.h"
+#include "parallel_matrix.h"
 #include <omp.h>
 
 int main(int argc, char **argv) {
-    const int size = acceptanceSize(argc, argv);
+    const int size = matrixSize(argc, argv);
     if (size == 0)
         return 2;
-    AcceptanceMatrix matrix(size);
+    ParallelMatrix matrix(size);
     int workers = 0;
 #pragma omp parallel
     {

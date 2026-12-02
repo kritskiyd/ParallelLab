@@ -1,5 +1,6 @@
 #include "RunChartWidget.h"
 #include "ui/theme/ThemeManager.h"
+#include <QMap>
 #include <QMouseEvent>
 #include <QPainter>
 #include <QSet>
@@ -11,11 +12,12 @@
 namespace pl {
 namespace {
 constexpr std::array technologies{Technology::Sequential, Technology::OpenMP, Technology::MPI,
-                                  Technology::CudaTranslator};
+                                  Technology::CudaTranslator, Technology::CudaNative};
 constexpr std::array seriesRoles{ThemeRole::ChartSeries1, ThemeRole::ChartSeries2,
-                                 ThemeRole::ChartSeries3, ThemeRole::ChartSeries4};
-constexpr std::array lineStyles{Qt::SolidLine, Qt::DashLine, Qt::DotLine, Qt::DashDotLine};
-const QStringList symbols{QStringLiteral("●"), QStringLiteral("■"), QStringLiteral("◆"), QStringLiteral("▲")};
+                                 ThemeRole::ChartSeries3, ThemeRole::ChartSeries4, ThemeRole::ChartSeries5};
+constexpr std::array lineStyles{Qt::SolidLine, Qt::DashLine, Qt::DotLine, Qt::DashDotLine, Qt::DashDotDotLine};
+const QStringList symbols{QStringLiteral("●"), QStringLiteral("■"), QStringLiteral("◆"),
+                          QStringLiteral("▲"), QStringLiteral("▼")};
 
 int seriesIndexFor(Technology technology) {
     const auto it = std::find(technologies.cbegin(), technologies.cend(), technology);
@@ -47,7 +49,7 @@ void drawMarker(QPainter &painter, const QPointF &center, int series, double rad
         painter.drawPolygon(QPolygonF({center + QPointF(0, -d), center + QPointF(d, 0),
                                        center + QPointF(0, d), center + QPointF(-d, 0)}));
     } else {
-        const double h = radius * 1.1;
+        const double h = radius * (series == 3 ? 1.1 : -1.1);
         painter.drawPolygon(QPolygonF({center + QPointF(0, -h), center + QPointF(h, h * 0.9),
                                        center + QPointF(-h, h * 0.9)}));
     }
@@ -218,14 +220,17 @@ RunChartWidget::RunChartWidget(QWidget *parent) : QWidget(parent) {
     connect(&ThemeManager::instance(), &ThemeManager::themeChanged, this, [this] { update(); });
 }
 
-void RunChartWidget::setData(QString horizontalAxis, QString verticalAxis, QVector<RunPlotPoint> points) {
+void RunChartWidget::setData(QString horizontalAxis, QString verticalAxis, QVector<RunPlotPoint> points,
+                             QString emptyHint) {
     horizontalAxis_ = std::move(horizontalAxis);
     verticalAxis_ = std::move(verticalAxis);
     points_ = std::move(points);
+    emptyHint_ = std::move(emptyHint);
     markerPositions_.clear();
     hoveredIndex_ = -1;
-    setAccessibleDescription(
-        QStringLiteral("%1. %2. Точек: %3. %4").arg(horizontalAxis_, verticalAxis_).arg(points_.size()).arg(legend()));
+    setAccessibleDescription(QStringLiteral("%1. %2. Точек: %3. %4")
+                                 .arg(horizontalAxis_, verticalAxis_).arg(points_.size())
+                                 .arg(points_.isEmpty() ? emptyHint_ : legend()));
     update();
 }
 
@@ -262,9 +267,8 @@ void RunChartWidget::mouseMoveEvent(QMouseEvent *event) {
 
     if (hoveredIndex_ >= 0) {
         const auto &pt = points_[hoveredIndex_];
-        const QString tip = QStringLiteral("%1\n%2: %3\n%4: %5")
-                                .arg(seriesLabel(pt.technology), horizontalAxis_,
-                                     formatAxisNumber(pt.value.x(), 6), verticalAxis_,
+        const QString tip = QStringLiteral("%1\n%2\n%3: %4")
+                                .arg(seriesLabel(pt.technology), pt.details, verticalAxis_,
                                      QString::number(pt.value.y(), 'f', 3));
         QToolTip::showText(event->globalPosition().toPoint(), tip, this);
     } else {
@@ -310,17 +314,6 @@ void RunChartWidget::paintEvent(QPaintEvent *) {
         QFont hintFont = ThemeManager::baseFont();
         hintFont.setPixelSize(ThemeManager::FontSecondaryPx);
 
-        QString hint = QStringLiteral("Отметьте сопоставимые запуски в списке выше или выберите другую пару осей.");
-        if (verticalAxis_.contains(QStringLiteral("Ускорение")) ||
-            verticalAxis_.contains(QStringLiteral("Эффективность"))) {
-            hint = QStringLiteral("Для расчёта метрики выберите сопоставимую базу Sequential C++ и совместимые запуски.");
-            if (horizontalAxis_.contains(QStringLiteral("Параллелизм"))) {
-                hint += QStringLiteral("\nПо оси p отображаются только запуски OpenMP и MPI.");
-            }
-        } else if (horizontalAxis_.contains(QStringLiteral("Параллелизм"))) {
-            hint = QStringLiteral("По оси параллелизма p отображаются сопоставимые запуски OpenMP (потоки) и MPI (процессы).");
-        }
-
         const double centerY = content.center().y();
         painter.setFont(titleFont);
         painter.setPen(textPrimary);
@@ -330,7 +323,7 @@ void RunChartWidget::paintEvent(QPaintEvent *) {
         painter.setFont(hintFont);
         painter.setPen(textMuted);
         painter.drawText(QRectF(content.left(), centerY - 8.0, content.width(), 44.0),
-                         Qt::AlignHCenter | Qt::AlignTop | Qt::TextWordWrap, hint);
+                         Qt::AlignHCenter | Qt::AlignTop | Qt::TextWordWrap, emptyHint_);
 
         if (!horizontalAxis_.isEmpty() && !verticalAxis_.isEmpty()) {
             const QString axesBadge = QStringLiteral("%1  ×  %2").arg(horizontalAxis_, verticalAxis_);
@@ -393,7 +386,7 @@ void RunChartWidget::paintEvent(QPaintEvent *) {
             constexpr int xTicks = 4;
             for (int tick = 0; tick <= xTicks; ++tick) {
                 const double fraction = double(tick) / xTicks;
-                xTickValues.append(bounds.xMin + (bounds.xMax - bounds.xMin) * fraction);
+                xTickValues.append(std::round(bounds.xMin + (bounds.xMax - bounds.xMin) * fraction));
             }
         }
     }
@@ -434,34 +427,30 @@ void RunChartWidget::paintEvent(QPaintEvent *) {
                      verticalAxis_);
     painter.restore();
 
-    // Draw connecting straight lines per series without connecting repeated identical X or smoothing
+    // A trace represents one project and source revision at fixed comparison conditions.
     for (int s = 0; s < int(technologies.size()); ++s) {
-        QVector<QPointF> seriesPoints;
+        QMap<QString, QVector<QPointF>> curves;
         for (const auto &pt : points_) {
             if (pt.technology == technologies[s])
-                seriesPoints.append(pt.value);
+                curves[pt.curveKey].append(pt.value);
         }
-        if (seriesPoints.size() < 2)
-            continue;
-
-        std::stable_sort(seriesPoints.begin(), seriesPoints.end(),
-                         [](const QPointF &a, const QPointF &b) { return a.x() < b.x(); });
-
-        const auto xIsUnique = [&seriesPoints](int idx) {
-            const double x = seriesPoints[idx].x();
-            return (idx == 0 || !sameX(seriesPoints[idx - 1].x(), x)) &&
-                   (idx + 1 == seriesPoints.size() || !sameX(seriesPoints[idx + 1].x(), x));
-        };
-
         QPen linePen(seriesColor(s), 2.0, lineStyles[s]);
         linePen.setCapStyle(Qt::RoundCap);
         linePen.setJoinStyle(Qt::MiterJoin);
         painter.setPen(linePen);
 
-        for (int i = 0; i + 1 < seriesPoints.size(); ++i) {
-            if (!xIsUnique(i) || !xIsUnique(i + 1))
-                continue;
-            painter.drawLine(mapPoint(seriesPoints[i], bounds), mapPoint(seriesPoints[i + 1], bounds));
+        for (auto &curve : curves) {
+            std::stable_sort(curve.begin(), curve.end(),
+                             [](const QPointF &a, const QPointF &b) { return a.x() < b.x(); });
+            const auto xIsUnique = [&curve](int index) {
+                const double x = curve[index].x();
+                return (index == 0 || !sameX(curve[index - 1].x(), x)) &&
+                       (index + 1 == curve.size() || !sameX(curve[index + 1].x(), x));
+            };
+            for (int i = 0; i + 1 < curve.size(); ++i) {
+                if (xIsUnique(i) && xIsUnique(i + 1))
+                    painter.drawLine(mapPoint(curve[i], bounds), mapPoint(curve[i + 1], bounds));
+            }
         }
     }
 

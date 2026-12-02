@@ -8,7 +8,7 @@ class CompilerDetector : public QObject {
     Q_OBJECT
   public:
     explicit CompilerDetector(QObject *parent = nullptr);
-    void check(const QString &configuredPath = {});
+    void check(const QString &configuredPath = {}, CppStandard standard = CppStandard::Cpp20);
     bool busy() const { return phase_ != Phase::Idle; }
   signals:
     void finished(const pl::ToolchainConfiguration &configuration);
